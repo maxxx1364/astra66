@@ -1,0 +1,189 @@
+name: hedge-lock research
+
+# Weekly research job: can a stopped trade's loss be hedge-locked and then
+# unwound between levels until it is gone?
+#
+#   1. restore the 1-minute kline store (the same Actions cache main.yml keeps)
+#      and top it up to the latest closed day;
+#   2. backtest the strategy in its current best configuration
+#      (flow veto + 30-day trend filter) to get this week's trade blotters;
+#   3. replay every trade that hit its initial stop at a full loss:
+#        * scripts/hedge_lock_study.py   - one unlock on a flow or signal cue
+#        * scripts/hedge_cycles_study.py - unwinding between levels, cycle after
+#          cycle; a grid of 8 variants is chosen on the first half and judged on
+#          the second half against a random-level control;
+#   4. write the verdict to the job summary, upload everything, and on main
+#      commit the reports under tbae/docs/results/hedge-lock/.
+
+on:
+  schedule:
+    - cron: "47 4 * * 2"        # Tuesdays 04:47 UTC, the day after the main study
+  workflow_dispatch:
+    inputs:
+      symbols:
+        description: "Comma-separated symbols"
+        default: "BTCUSDT,ETHUSDT,XRPUSDT,SOLUSDT"
+      days:
+        description: "Days of 1m history"
+        default: "1095"
+      flow_veto:
+        description: "Flow veto states for the strategy run (empty = off)"
+        default: "balanced,explosive"
+      trend_filter:
+        description: "Trend filter days for the strategy run (0 = off)"
+        default: "30"
+      split:
+        description: "First/second half split date (YYYY-MM-DD)"
+        default: "2025-06-01"
+  pull_request:
+    branches: [main]
+    paths:
+      - "tbae/engine/hedge_lock.py"
+      - "tbae/engine/hedge_cycles.py"
+      - "tbae/scripts/hedge_lock_study.py"
+      - "tbae/scripts/hedge_cycles_study.py"
+      - ".github/workflows/hedge-lock.yml"
+
+concurrency:
+  group: hedge-lock-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # same order as main.yml so the cache key matches and the store is shared
+  SYMBOLS: ${{ github.event.inputs.symbols || 'BTCUSDT,ETHUSDT,XRPUSDT,SOLUSDT' }}
+  DAYS: ${{ github.event.inputs.days || '1095' }}
+  FLOW_VETO: ${{ github.event.inputs.flow_veto || 'balanced,explosive' }}
+  TREND_FILTER: ${{ github.event.inputs.trend_filter || '30' }}
+  SPLIT: ${{ github.event.inputs.split || '2025-06-01' }}
+
+jobs:
+  hedge-lock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: tbae/requirements.txt
+
+      - name: Install
+        run: pip install -r requirements.txt
+        working-directory: tbae
+
+      - name: Hedge tests
+        run: python -m pytest -q tests/test_hedge_lock.py tests/test_hedge_cycles.py
+        working-directory: tbae
+
+      - name: Compute the store key
+        id: storekey
+        run: |
+          key="klines-v1-$(echo "$SYMBOLS" | tr ',' '-' | tr -d ' ')-${DAYS}d"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the kline store
+        uses: actions/cache/restore@v4
+        with:
+          path: tbae/data/binance
+          key: ${{ steps.storekey.outputs.key }}-${{ github.run_id }}
+          restore-keys: |
+            ${{ steps.storekey.outputs.key }}-
+
+      - name: Top up the kline store
+        run: |
+          mkdir -p data/binance ../reports
+          python scripts/fetch_binance.py --symbols "$SYMBOLS" --interval 1m --days "$DAYS" \
+            --source auto --store --append --gzip --mirror --out-dir data/binance \
+            --json ../reports/fetch_report.json
+          ls -lh data/binance
+        working-directory: tbae
+
+      - name: Strategy trades (current best configuration)
+        run: |
+          mkdir -p ../reports/trades
+          for SYM in $(echo "$SYMBOLS" | tr ',' ' '); do
+            CSV="data/binance/${SYM}_1m.csv.gz"
+            [ -s "$CSV" ] || { echo "skip $SYM"; continue; }
+            python -m app.cli backtest --feed "csv:$CSV" --tf 60 \
+              --commission-bps 2 --maker-bps 1 --slippage-bps 2 \
+              --stop-mode sigma --stop-sigma 4.4 --min-score 0.45 \
+              ${FLOW_VETO:+--flow-veto $FLOW_VETO} --trend-filter "$TREND_FILTER" \
+              --trades-csv "../reports/trades/${SYM}_trades.csv" > "../reports/trades/${SYM}.log"
+            tail -3 "../reports/trades/${SYM}.log"
+          done
+        working-directory: tbae
+
+      - name: One unlock on a cue
+        run: |
+          python scripts/hedge_lock_study.py --trades-dir ../reports/trades \
+            --split "$SPLIT" --out ../reports/hedge_lock | tail -40
+        working-directory: tbae
+
+      - name: Unwinding between levels
+        run: |
+          python scripts/hedge_cycles_study.py --trades-dir ../reports/trades \
+            --split "$SPLIT" --out ../reports/hedge_cycles
+        working-directory: tbae
+
+      - name: Job summary
+        if: always()
+        run: |
+          {
+            echo "Strategy run: flow veto \`${FLOW_VETO:-off}\` · trend filter \`${TREND_FILTER}\` days · split \`$SPLIT\`"
+            echo
+            cat reports/hedge_cycles/SUMMARY.md 2>/dev/null || echo "> ❌ hedge_cycles_study produced no summary"
+            echo
+            echo "### One unlock on a cue (scripts/hedge_lock_study.py)"
+            echo
+            python - <<'PY'
+          import json
+          try:
+              r = json.load(open("reports/hedge_lock/hedge_lock_study.json"))
+          except Exception as e:
+              print(f"> unavailable: {e}")
+              raise SystemExit(0)
+          print("| variant | ΔR all | first half | second half | recovered |")
+          print("|---|---:|---:|---:|---:|")
+          for k, v in r["variants"].items():
+              f = lambda s: f"{s['mean']:+.3f} (n={s['n']})" if s.get("n") else "—"
+              print(f"| {k} | {f(v['ALL']['hedge'])} | {f(v['IS']['hedge'])} | {f(v['OOS']['hedge'])} | "
+                    f"{100 * (v['recovered_share'] or 0):.0f}% |")
+          s = r["strategy"]
+          print(f"\nStrategy mean R {s['mean_r']:+.4f} → with one-unlock hedging {s['mean_r_with_hedge']:+.4f}")
+          PY
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hedge-lock-reports
+          path: reports/
+          if-no-files-found: warn
+          retention-days: 90
+
+      - name: Publish to the repository
+        if: ${{ success() && github.event_name != 'pull_request' }}
+        run: |
+          set -e
+          BRANCH="${GITHUB_REF_NAME}"
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch --depth=1 origin "$BRANCH"
+          git checkout -B "$BRANCH" "origin/$BRANCH"
+          stamp=$(date -u +%Y-%m-%dT%H%M%SZ)
+          dest="tbae/docs/results/hedge-lock/run-${stamp}"
+          mkdir -p "$dest"
+          cp reports/hedge_cycles/SUMMARY.md reports/hedge_cycles/hedge_cycles_study.json "$dest/"
+          cp reports/hedge_lock/hedge_lock_study.json "$dest/"
+          cp reports/hedge_cycles/SUMMARY.md tbae/docs/results/hedge-lock/LATEST.md
+          git add tbae/docs/results/hedge-lock
+          git diff --cached --quiet && exit 0
+          git commit -m "research: hedge-lock report ${stamp} [skip ci]"
+          git push origin "$BRANCH"
