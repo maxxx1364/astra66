@@ -153,7 +153,7 @@ class SignalConfig:
     #: regardless of how good each filter looks in isolation.
     hard_filters: tuple[str, ...] = (
         "direction", "trend", "volatility", "extension", "timing", "quality",
-        "cooldown", "daily_cap", "flowstate",
+        "cooldown", "daily_cap", "flowstate", "trendregime",
     )
 
     # ---- order-flow state veto (engine.flow_state) ----
@@ -166,6 +166,14 @@ class SignalConfig:
     f_flow_state: bool = False
     flow_veto_states: tuple[str, ...] = ("balanced", "explosive")
     flow_block: int = 4
+
+    # ---- time-series momentum regime (engine.trend_regime) ----
+    #: Only take entries in the direction of the trailing ``trend_lookback_days``
+    #: daily return.  Off by default.  The 30-day rule was fixed in advance in
+    #: scripts/edge_screen.py: it was the only classic rule positive in both
+    #: halves, and TBAE trades agreeing with it beat those against it in both.
+    f_trend_regime: bool = False
+    trend_lookback_days: int = 30
 
     # ---- cadence guards ----
     cooldown_bars: int = 2
@@ -214,6 +222,8 @@ class SignalConfig:
             raise ValueError(f"unknown flow_veto_states {bad}; known: {_FLOW_STATES}")
         if self.flow_block < 1:
             raise ValueError("flow_block must be >= 1")
+        if self.trend_lookback_days < 1:
+            raise ValueError("trend_lookback_days must be >= 1")
         # ---- pullback limit-order geometry ----
         # A negative retrace would place the resting order *beyond* the signal
         # bar's extreme, where it can only fill by gapping — i.e. it would fill
@@ -459,12 +469,16 @@ def generate(
     day_counts: dict[int, int] = {}
     # funnel bookkeeping: ordered list of hard gates
     order = ["universe", "category", "direction", "trend", "volatility", "volume",
-             "flow", "structure", "momentum", "extension", "timing", "flowstate", "quality",
+             "flow", "structure", "momentum", "extension", "timing", "flowstate", "trendregime", "quality",
              "cooldown"]
     flow_states: list[str] | None = None
     if cfg.f_flow_state:
         from .flow_state import FlowConfig as _FlowConfig, states_for_bars
         flow_states = states_for_bars(bars, _FlowConfig(block=cfg.flow_block))
+    trend_signs: list[int] | None = None
+    if cfg.f_trend_regime:
+        from .trend_regime import trend_sign_for_bars
+        trend_signs = trend_sign_for_bars(bars, cfg.trend_lookback_days)
     entered = {k: 0 for k in order}
     passed = {k: 0 for k in order}
 
@@ -515,6 +529,14 @@ def generate(
                 _fail(sig, "flowstate", cfg)
             else:
                 passed["flowstate"] += 1
+
+        # ---------- time-series momentum regime ----------
+        if trend_signs is not None:
+            entered["trendregime"] += 1
+            if trend_signs[i] != 0 and trend_signs[i] != side:
+                _fail(sig, "trendregime", cfg)
+            else:
+                passed["trendregime"] += 1
 
         # ---------- quality / cooldown ----------
         entered["quality"] += 1
