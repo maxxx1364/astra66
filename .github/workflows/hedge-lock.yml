@@ -12,6 +12,9 @@ name: hedge-lock research
 #        * scripts/hedge_cycles_study.py - unwinding between levels, cycle after
 #          cycle; a grid of 8 variants is chosen on the first half and judged on
 #          the second half against a random-level control;
+#   3b. scripts/recovery_lab_study.py - resolve the lock with the system's
+#       proven edges (30-day trend, order flow), each policy against a
+#       coin-flip control; one counts only if it wins in both halves;
 #   4. write the verdict to the job summary, upload everything, and on main
 #      commit the reports under tbae/docs/results/hedge-lock/.
 
@@ -42,6 +45,8 @@ on:
       - "tbae/engine/hedge_cycles.py"
       - "tbae/scripts/hedge_lock_study.py"
       - "tbae/scripts/hedge_cycles_study.py"
+      - "tbae/engine/recovery_lab.py"
+      - "tbae/scripts/recovery_lab_study.py"
       - ".github/workflows/hedge-lock.yml"
 
 concurrency:
@@ -79,7 +84,7 @@ jobs:
         working-directory: tbae
 
       - name: Hedge tests
-        run: python -m pytest -q tests/test_hedge_lock.py tests/test_hedge_cycles.py
+        run: python -m pytest -q tests/test_hedge_lock.py tests/test_hedge_cycles.py tests/test_recovery_lab.py
         working-directory: tbae
 
       - name: Compute the store key
@@ -132,11 +137,19 @@ jobs:
             --split "$SPLIT" --out ../reports/hedge_cycles
         working-directory: tbae
 
+      - name: Recovery lab (trend / flow / flip / trend_trail vs coin-flip controls)
+        run: |
+          python scripts/recovery_lab_study.py --trades-dir ../reports/trades \
+            --split "$SPLIT" --out ../reports/recovery_lab
+        working-directory: tbae
+
       - name: Job summary
         if: always()
         run: |
           {
             echo "Strategy run: flow veto \`${FLOW_VETO:-off}\` · trend filter \`${TREND_FILTER}\` days · split \`$SPLIT\`"
+            echo
+            cat reports/recovery_lab/SUMMARY.md 2>/dev/null || echo "> ❌ recovery_lab_study produced no summary"
             echo
             cat reports/hedge_cycles/SUMMARY.md 2>/dev/null || echo "> ❌ hedge_cycles_study produced no summary"
             echo
@@ -182,6 +195,8 @@ jobs:
           mkdir -p "$dest"
           cp reports/hedge_cycles/SUMMARY.md reports/hedge_cycles/hedge_cycles_study.json "$dest/"
           cp reports/hedge_lock/hedge_lock_study.json "$dest/"
+          cp reports/recovery_lab/SUMMARY.md "$dest/RECOVERY_LAB.md"
+          cp reports/recovery_lab/recovery_lab_study.json "$dest/"
           cp reports/hedge_cycles/SUMMARY.md tbae/docs/results/hedge-lock/LATEST.md
           git add tbae/docs/results/hedge-lock
           git diff --cached --quiet && exit 0
