@@ -27,6 +27,12 @@
 //|    return (InpTrendFilterDays).  On top of the flow veto it      |
 //|    lifted TBAE E[R] from +0.030R to +0.054R (both halves up,     |
 //|    all four symbols up, every drawdown lower)                    |
+//|  * recovery (optional, OFF by default, experimental): after a     |
+//|    full initial-stop loss, re-enter with the 30-day trend and     |
+//|    trail - the "trend_trail" policy of tbae/engine/recovery_lab   |
+//|    as a virtual lock (same P&L as a hedge, no swap, no double     |
+//|    margin).  Not yet validated: positive and above its coin-flip  |
+//|    control in the 2nd half only (docs/HEDGE_LOCK.md section 8)    |
 //|  * reversals (optional, untested in this EA): swing highs/lows   |
 //|    sit on volume% far above move% (45% vs 27% base), pressure    |
 //|    and max blocks                                                |
@@ -76,6 +82,12 @@ input double InpFlowBig=55.0;                       // strong level, %
 input double InpFlowMax=100.0;                      // volume% at or above = max
 input group "Trend regime (TBAE)"
 input int    InpTrendFilterDays=30;                 // only enter with the sign of the trailing N-day return (0 = off)
+input group "Recovery after a stop: trend_trail (experimental)"
+input bool   InpRecovery=false;                     // re-enter with the 30-day trend after a full initial-stop loss
+input double InpRecoveryWaitHours=168.0;            // give up if no entry within this many hours
+input double InpRecoveryHoldHours=168.0;            // close the recovery trade after this many hours
+input double InpRecoveryTrailATR=3.0;               // chandelier distance from the best close, in ATR
+input int    InpRecoveryTrendDays=30;               // trend lookback for the recovery direction
 input group "Risk and exits"
 input double InpRiskPercent=1.0;        // equity % risked per trade
 input double InpSLBufferATR=0.30;       // stop distance beyond the cloud edge
@@ -139,6 +151,15 @@ bool   armP=true,armL2=true,armL3=true;
 int    l2Dir=0,l3Dir=0;
 ulong  g_pivotLatch=0;          // position whose profit has already reached InpHybridR
 int    dSig[5],dState=0,dMaxSL=0,dLots=0,dFlow=0,dTrend=0;
+//--- recovery (virtual lock) state
+bool     g_recArmed=false;      // a full initial-stop loss is waiting for its recovery entry
+datetime g_recUntil=0;          // give up after this time
+double   g_recRisk=0;           // price distance of the stopped trade's initial risk
+long     g_lastPosId=0;         // the strategy position seen open on the previous bar
+string   g_lastComment="";
+ulong    g_recTicket=0;         // recovery position being trailed
+double   g_recBest=0;           // best close since the recovery entry
+int      dRecArmed=0,dRecOpened=0,dRecExpired=0;
 string g_sig[]; int g_nsig=0;   // research log of every candidate signal
 
 //--- flow, per bar: volume, weighted delta, and the state known at the bar's close
@@ -484,13 +505,15 @@ bool FlowAllows(const int i,const int dir,const int type,string &why)
 
 // sign of the trailing InpTrendFilterDays return on completed daily closes
 // (shift 1 = the last finished D1 bar, so nothing from the current day is used)
-int TrendSign()
+int TrendSignN(const int days)
 {
-   if(InpTrendFilterDays<=0) return 0;
-   double c1=iClose(_Symbol,PERIOD_D1,1),cN=iClose(_Symbol,PERIOD_D1,1+InpTrendFilterDays);
+   if(days<=0) return 0;
+   double c1=iClose(_Symbol,PERIOD_D1,1),cN=iClose(_Symbol,PERIOD_D1,1+days);
    if(c1<=0.0 || cN<=0.0) return 0;
    return (c1>cN)?1:((c1<cN)?-1:0);
 }
+
+int TrendSign() { return TrendSignN(InpTrendFilterDays); }
 
 bool ParseStates(const string list,bool &mask[],const string what)
 {
@@ -611,9 +634,104 @@ int FlowFromComment(const string comment)
    return (int)StringToInteger(StringSubstr(comment,p+2));
 }
 
+//==================================================================
+// Recovery after a stop: trend_trail as a virtual lock
+//==================================================================
+// Called when the strategy position seen on the previous bar is gone.  Arms a
+// recovery only for a strategy trade (not a recovery trade) closed by its
+// stop loss at a full initial loss: at least 0.8 of its initial risk.
+void CheckStopOut()
+{
+   if(g_lastPosId==0) return;
+   long pid=g_lastPosId; string cm=g_lastComment;
+   g_lastPosId=0; g_lastComment="";
+   if(!InpRecovery || StringFind(cm," recov ")>=0) return;
+   double r=InitialRisk(cm);
+   if(r<=0.0 || !HistorySelectByPosition(pid)) return;
+   double openPx=0.0,closePx=0.0,profit=0.0; long reason=-1; int dir=0;
+   for(int k=0;k<HistoryDealsTotal();k++)
+   {
+      ulong d=HistoryDealGetTicket(k);
+      profit+=HistoryDealGetDouble(d,DEAL_PROFIT)+HistoryDealGetDouble(d,DEAL_SWAP)+HistoryDealGetDouble(d,DEAL_COMMISSION);
+      if(HistoryDealGetInteger(d,DEAL_ENTRY)==DEAL_ENTRY_IN)
+      {
+         openPx=HistoryDealGetDouble(d,DEAL_PRICE);
+         dir=(HistoryDealGetInteger(d,DEAL_TYPE)==DEAL_TYPE_BUY)?1:-1;
+      }
+      else
+      {
+         closePx=HistoryDealGetDouble(d,DEAL_PRICE);
+         reason=HistoryDealGetInteger(d,DEAL_REASON);
+      }
+   }
+   if(reason!=DEAL_REASON_SL || profit>=0.0 || dir==0 || dir*(openPx-closePx)<0.8*r) return;
+   g_recArmed=true; g_recRisk=r;
+   g_recUntil=TimeCurrent()+(long)(InpRecoveryWaitHours*3600.0);
+   dRecArmed++;
+   PrintFormat("[SPV3-RECOV] armed after a full stop: dir=%d open=%.*f close=%.*f risk=%.*f",
+               dir,_Digits,openPx,_Digits,closePx,_Digits,r);
+}
+
+// true when a recovery trade was opened on this bar
+bool TryRecovery(const int i)
+{
+   if(!g_recArmed) return false;
+   if(TimeCurrent()>g_recUntil) { g_recArmed=false; dRecExpired++; return false; }
+   int d=TrendSignN(InpRecoveryTrendDays);
+   if(d==0) return false;
+   if(FS[i]>=0 && g_veto[FS[i]]) return false;
+   double ask=SymbolInfoDouble(_Symbol,SYMBOL_ASK),bid=SymbolInfoDouble(_Symbol,SYMBOL_BID);
+   double entry=(d>0)?ask:bid,risk=g_recRisk;
+   double sl=NormalizeDouble(entry-d*risk,_Digits);
+   double gap=(SymbolInfoInteger(_Symbol,SYMBOL_TRADE_STOPS_LEVEL)+1)*_Point;
+   if(risk<gap) { g_recArmed=false; return false; }
+   double lots=LotsForRisk(risk);
+   if(lots<=0) { g_recArmed=false; dLots++; return false; }
+   g_recArmed=false;
+   dRecOpened++;
+   string tag=StringFormat("SPV3 recov r=%s f=%d",DoubleToString(risk,_Digits),FS[i]);
+   PrintFormat("[SPV3-RECOV] %s entry=%.*f sl=%.*f lots=%.2f trend=%d flow=%s",d>0?"BUY":"SELL",
+               _Digits,entry,_Digits,sl,lots,d,FlowName(FS[i]));
+   if(!tradingOn) return true;
+   bool ok=(d>0)?trade.Buy(lots,_Symbol,0,sl,0,tag):trade.Sell(lots,_Symbol,0,sl,0,tag);
+   return ok;
+}
+
+// breakeven after +1R on the best close, then a chandelier trail; time exit
+void ManageRecovery(const ulong ticket,const int i)
+{
+   if(!PositionSelectByTicket(ticket)) return;
+   bool isLong=(PositionGetInteger(POSITION_TYPE)==POSITION_TYPE_BUY);
+   int dir=isLong?1:-1;
+   double open=PositionGetDouble(POSITION_PRICE_OPEN),sl=PositionGetDouble(POSITION_SL),tp=PositionGetDouble(POSITION_TP);
+   double r=InitialRisk(PositionGetString(POSITION_COMMENT));
+   if((double)(TimeCurrent()-(datetime)PositionGetInteger(POSITION_TIME))>=InpRecoveryHoldHours*3600.0)
+   {
+      trade.PositionClose(ticket);
+      return;
+   }
+   if(g_recTicket!=ticket) { g_recTicket=ticket; g_recBest=open; }
+   g_recBest=isLong?MathMax(g_recBest,C[i]):MathMin(g_recBest,C[i]);
+   double newSL=sl;
+   if(r>0 && dir*(g_recBest-open)>=r) newSL=isLong?MathMax(newSL,open):MathMin(newSL,open);
+   if(Num(ATRc[i]) && ATRc[i]>0)
+   {
+      double ch=g_recBest-dir*InpRecoveryTrailATR*ATRc[i];
+      newSL=isLong?MathMax(newSL,ch):MathMin(newSL,ch);
+   }
+   double bid=SymbolInfoDouble(_Symbol,SYMBOL_BID),ask=SymbolInfoDouble(_Symbol,SYMBOL_ASK);
+   double gap=(SymbolInfoInteger(_Symbol,SYMBOL_TRADE_STOPS_LEVEL)+1)*_Point;
+   if(isLong && newSL>bid-gap) return;
+   if(!isLong && newSL<ask+gap) return;
+   newSL=NormalizeDouble(newSL,_Digits);
+   if(MathAbs(newSL-sl)>=SymbolInfoDouble(_Symbol,SYMBOL_TRADE_TICK_SIZE))
+      trade.PositionModify(ticket,newSL,tp);
+}
+
 void Manage(const ulong ticket,const int i)
 {
    if(!PositionSelectByTicket(ticket)) return;
+   if(StringFind(PositionGetString(POSITION_COMMENT)," recov ")>=0) { ManageRecovery(ticket,i); return; }
    bool isLong=(PositionGetInteger(POSITION_TYPE)==POSITION_TYPE_BUY);
    double open=PositionGetDouble(POSITION_PRICE_OPEN),sl=PositionGetDouble(POSITION_SL),tp=PositionGetDouble(POSITION_TP);
    double r=InitialRisk(PositionGetString(POSITION_COMMENT));
@@ -784,10 +902,16 @@ void OnTick()
    ulong ticket;
    if(FindPosition(ticket))
    {
+      g_lastPosId=PositionGetInteger(POSITION_IDENTIFIER);
+      g_lastComment=PositionGetString(POSITION_COMMENT);
       if(tradingOn) Manage(ticket,i);
       if(InpExport) TryEntry(i,true);
    }
-   else TryEntry(i);
+   else
+   {
+      CheckStopOut();                       // did the position seen last bar stop out at a full loss?
+      if(!TryRecovery(i)) TryEntry(i);      // the strategy keeps trading while a recovery waits
+   }
    UpdateArms(i);
 }
 
@@ -795,8 +919,11 @@ void OnDeinit(const int reason)
 {
    PrintFormat("[SPV3-DIAG] bars=%d signals: sweep=%d pivot=%d level2=%d level3=%d squeeze=%d | blocked state=%d flow=%d trend=%d maxSL=%d lots=%d",
                n,dSig[0],dSig[1],dSig[2],dSig[3],dSig[4],dState,dFlow,dTrend,dMaxSL,dLots);
+   if(InpRecovery)
+      PrintFormat("[SPV3-RECOV] armed=%d opened=%d expired=%d",dRecArmed,dRecOpened,dRecExpired);
    if(!MQLInfoInteger(MQL_TESTER) || !HistorySelect(0,TimeCurrent()+86400)) return;
    long ids[]; int typ[]; int fst[]; int cnt=0;
+   long recIds[]; int nRec=0;
    double net[5],win[5],tot[5];
    double fnet[9],fwin[9],ftot[9];          // index = flow state + 1 (0 = unready)
    ArrayInitialize(net,0); ArrayInitialize(win,0); ArrayInitialize(tot,0);
@@ -807,6 +934,11 @@ void OnDeinit(const int reason)
       ulong d=HistoryDealGetTicket(k);
       if(HistoryDealGetInteger(d,DEAL_MAGIC)!=InpMagic || HistoryDealGetInteger(d,DEAL_ENTRY)!=DEAL_ENTRY_IN) continue;
       string cm=HistoryDealGetString(d,DEAL_COMMENT);
+      if(StringFind(cm," recov ")>=0)
+      {
+         ArrayResize(recIds,nRec+1); recIds[nRec++]=HistoryDealGetInteger(d,DEAL_POSITION_ID);
+         continue;
+      }
       for(int t=0;t<5;t++) if(StringFind(cm," "+TYPES[t]+" ")>=0)
       {
          ArrayResize(ids,cnt+1); ArrayResize(typ,cnt+1); ArrayResize(fst,cnt+1);
@@ -833,6 +965,22 @@ void OnDeinit(const int reason)
    for(int fi=0;fi<9;fi++)
       if(ftot[fi]>0) PrintFormat("[SPV3-FLOW] %-10s trades=%3d win=%5.1f%% net=%.2f",FlowName(fi-1),(int)ftot[fi],
                                  100.0*fwin[fi]/ftot[fi],fnet[fi]);
+   if(nRec>0)
+   {
+      double rnet=0,rwin=0;
+      for(int q=0;q<nRec;q++)
+      {
+         if(!HistorySelectByPosition(recIds[q])) continue;
+         double p=0;
+         for(int k=0;k<HistoryDealsTotal();k++)
+         {
+            ulong d=HistoryDealGetTicket(k);
+            p+=HistoryDealGetDouble(d,DEAL_PROFIT)+HistoryDealGetDouble(d,DEAL_SWAP)+HistoryDealGetDouble(d,DEAL_COMMISSION);
+         }
+         rnet+=p; if(p>0) rwin++;
+      }
+      PrintFormat("[SPV3-RECOV] recovery trades=%d win=%5.1f%% net=%.2f",nRec,100.0*rwin/nRec,rnet);
+   }
    if(InpExport) ExportResearch(ids,typ,fst,cnt);
 }
 
