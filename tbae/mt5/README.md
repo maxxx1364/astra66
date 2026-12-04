@@ -1,5 +1,9 @@
 # MT5 — پورت استراتژی TBAE برای MetaTrader 5
 
+> **جدید:** `TBAE_BinanceFeed.mq5` (سرویس دادهٔ بایننس، بدون برنامهٔ واسط) و `TBAE_System_EA.mq5`
+> (پورت کامل سیستم با لایهٔ مدلِ هم‌خوان با پایتون و لایهٔ اجرا). راهنمای کامل: [`../docs/MT5_SYSTEM.md`](../docs/MT5_SYSTEM.md).
+> `TBAE_EdgeEA.mq5` پایین‌تر نسخهٔ قدیمی و تقریبی است که روی دادهٔ بروکر کار می‌کند.
+
 این پوشه هستهٔ قابل‌معاملهٔ استراتژی (`engine/signals.py` + `engine/exits.py` +
 `engine/risk.py`) را به یک Expert Advisor در MQL5 پورت می‌کند تا همان منطق در
 Strategy Tester متاتریدر ۵ — با tick-data واقعی بروکر و مدل هزینهٔ خودِ تستر —
