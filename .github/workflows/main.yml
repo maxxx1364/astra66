@@ -65,6 +65,9 @@ on:
       flow_veto:
         description: "Order-flow states that veto entries, e.g. balanced,explosive (empty = off)"
         default: ""
+      trend_filter:
+        description: "Only enter with the trailing N-day return sign (30 = tested; 0 = off)"
+        default: "0"
 
 concurrency:
   group: backtest-${{ github.ref }}
@@ -108,6 +111,7 @@ env:
   MIN_SCORE: ${{ github.event.inputs.min_score || '0.45' }}
   # Off unless a dispatch names states, so the scheduled study stays comparable.
   FLOW_VETO: ${{ github.event.inputs.flow_veto || '' }}
+  TREND_FILTER: ${{ github.event.inputs.trend_filter || '0' }}
 
 jobs:
   # ---------------------------------------------------------------- tests ---
@@ -397,7 +401,7 @@ jobs:
             COST_ARGS="--commission-bps $COMMISSION_BPS --maker-bps $MAKER_BPS \
               --slippage-bps $SLIPPAGE_BPS \
               --stop-mode $STOP_MODE --stop-sigma $STOP_SIGMA \
-              --min-score $MIN_SCORE ${FLOW_VETO:+--flow-veto $FLOW_VETO}"
+              --min-score $MIN_SCORE ${FLOW_VETO:+--flow-veto $FLOW_VETO} --trend-filter $TREND_FILTER"
             echo "=== $SYM: compare vs controls ==="
             python -m app.cli compare --feed "csv:$CSV" --tf "$TF" $COST_ARGS \
               --json "../reports/real_compare_${SYM}.json" || status=1

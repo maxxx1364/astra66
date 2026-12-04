@@ -23,6 +23,10 @@
 //|    all breaks; on an absorption block only 37%; against the      |
 //|    delta 48%  -> the squeeze breakout needs max/strong/trend     |
 //|    and an agreeing delta                                         |
+//|  * trend regime: only enter with the sign of the trailing 30-day |
+//|    return (InpTrendFilterDays).  On top of the flow veto it      |
+//|    lifted TBAE E[R] from +0.030R to +0.054R (both halves up,     |
+//|    all four symbols up, every drawdown lower)                    |
 //|  * reversals (optional, untested in this EA): swing highs/lows   |
 //|    sit on volume% far above move% (45% vs 27% base), pressure    |
 //|    and max blocks                                                |
@@ -70,6 +74,8 @@ input int    InpFlowMinRef=60;                      // complete blocks before a 
 input double InpFlowWeak=20.0;                      // weak level, %
 input double InpFlowBig=55.0;                       // strong level, %
 input double InpFlowMax=100.0;                      // volume% at or above = max
+input group "Trend regime (TBAE)"
+input int    InpTrendFilterDays=30;                 // only enter with the sign of the trailing N-day return (0 = off)
 input group "Risk and exits"
 input double InpRiskPercent=1.0;        // equity % risked per trade
 input double InpSLBufferATR=0.30;       // stop distance beyond the cloud edge
@@ -132,7 +138,7 @@ double g_s[];
 bool   armP=true,armL2=true,armL3=true;
 int    l2Dir=0,l3Dir=0;
 ulong  g_pivotLatch=0;          // position whose profit has already reached InpHybridR
-int    dSig[5],dState=0,dMaxSL=0,dLots=0,dFlow=0;
+int    dSig[5],dState=0,dMaxSL=0,dLots=0,dFlow=0,dTrend=0;
 string g_sig[]; int g_nsig=0;   // research log of every candidate signal
 
 //--- flow, per bar: volume, weighted delta, and the state known at the bar's close
@@ -476,6 +482,16 @@ bool FlowAllows(const int i,const int dir,const int type,string &why)
    return true;
 }
 
+// sign of the trailing InpTrendFilterDays return on completed daily closes
+// (shift 1 = the last finished D1 bar, so nothing from the current day is used)
+int TrendSign()
+{
+   if(InpTrendFilterDays<=0) return 0;
+   double c1=iClose(_Symbol,PERIOD_D1,1),cN=iClose(_Symbol,PERIOD_D1,1+InpTrendFilterDays);
+   if(c1<=0.0 || cN<=0.0) return 0;
+   return (c1>cN)?1:((c1<cN)?-1:0);
+}
+
 bool ParseStates(const string list,bool &mask[],const string what)
 {
    for(int k=0;k<FS_COUNT;k++) mask[k]=false;
@@ -667,7 +683,8 @@ void TryEntry(const int i,const bool busy=false)
       // research only: a position is open; record the signal without touching any state
       double b=InpSLBufferATR*atr;
       string why;
-      bool ok=StateAllows(dir,St[i],type==4 || InpAllowRange) && FlowAllows(i,dir,type,why);
+      int tsg=TrendSign();
+      bool ok=StateAllows(dir,St[i],type==4 || InpAllowRange) && FlowAllows(i,dir,type,why) && (tsg==0 || tsg==dir);
       LogSignal(i,type,dir,ok?"busy":"busyfilter",dir>0?MathMin(lo,L[i])-b:MathMax(up,H[i])+b,atr);
       return;
    }
@@ -680,6 +697,8 @@ void TryEntry(const int i,const bool busy=false)
    if(!StateAllows(dir,St[i],type==4 || InpAllowRange)) { dState++; LogSignal(i,type,dir,"state",sl,atr); return; }
    string why;
    if(!FlowAllows(i,dir,type,why)) { dFlow++; LogSignal(i,type,dir,"flow:"+why,sl,atr); return; }
+   int tsg=TrendSign();
+   if(tsg!=0 && tsg!=dir) { dTrend++; LogSignal(i,type,dir,"trend",sl,atr); return; }
    if(risk<=0) { LogSignal(i,type,dir,"badrisk",sl,atr); return; }
    if(risk>InpMaxSLATR*atr) { dMaxSL++; LogSignal(i,type,dir,"maxsl",sl,atr); return; }
    double gap=(SymbolInfoInteger(_Symbol,SYMBOL_TRADE_STOPS_LEVEL)+1)*_Point;
@@ -719,6 +738,7 @@ int OnInit()
       InpTouchATR<=0 || InpRespectWindow<10 || InpRiskPercent<=0 || InpRiskPercent>5 ||
       InpMaxSLATR<=0 || InpWarmupBars<InpLookback+InpRespectWindow+50)
       return INIT_PARAMETERS_INCORRECT;
+   if(InpTrendFilterDays<0) return INIT_PARAMETERS_INCORRECT;
    if(InpFlowBlock<1 || InpFlowMinRef<2 || InpFlowRefDays<=0 || InpFlowPct<=0 || InpFlowPct>100 ||
       InpFlowMaxShare<0 || InpFlowMaxShare>=0.5 ||
       !(InpFlowWeak>0 && InpFlowWeak<InpFlowBig && InpFlowBig<InpFlowMax))
@@ -773,8 +793,8 @@ void OnTick()
 
 void OnDeinit(const int reason)
 {
-   PrintFormat("[SPV3-DIAG] bars=%d signals: sweep=%d pivot=%d level2=%d level3=%d squeeze=%d | blocked state=%d flow=%d maxSL=%d lots=%d",
-               n,dSig[0],dSig[1],dSig[2],dSig[3],dSig[4],dState,dFlow,dMaxSL,dLots);
+   PrintFormat("[SPV3-DIAG] bars=%d signals: sweep=%d pivot=%d level2=%d level3=%d squeeze=%d | blocked state=%d flow=%d trend=%d maxSL=%d lots=%d",
+               n,dSig[0],dSig[1],dSig[2],dSig[3],dSig[4],dState,dFlow,dTrend,dMaxSL,dLots);
    if(!MQLInfoInteger(MQL_TESTER) || !HistorySelect(0,TimeCurrent()+86400)) return;
    long ids[]; int typ[]; int fst[]; int cnt=0;
    double net[5],win[5],tot[5];

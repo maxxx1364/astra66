@@ -164,12 +164,18 @@ def cmd_bars(args: argparse.Namespace) -> int:
 
 
 def _flow_kw(args: argparse.Namespace) -> dict[str, Any]:
-    """Order-flow veto from ``--flow-veto`` (empty = off, the default)."""
+    """Optional entry filters: ``--flow-veto`` (order-flow states that veto an
+    entry; empty = off) and ``--trend-filter`` (trailing N-day return sign the
+    entry must agree with; 0 = off).  Both are off by default."""
+    kw: dict[str, Any] = {}
     raw = (getattr(args, "flow_veto", "") or "").strip()
-    if not raw:
-        return {}
-    return {"f_flow_state": True,
-            "flow_veto_states": tuple(x.strip() for x in raw.split(",") if x.strip())}
+    if raw:
+        kw.update(f_flow_state=True,
+                  flow_veto_states=tuple(x.strip() for x in raw.split(",") if x.strip()))
+    days = int(getattr(args, "trend_filter", 0) or 0)
+    if days > 0:
+        kw.update(f_trend_regime=True, trend_lookback_days=days)
+    return kw
 
 
 def cmd_signals(args: argparse.Namespace) -> int:
@@ -717,6 +723,9 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--min-score", type=float, default=0.45,
                    help="minimum edge score to accept a signal")
     g.add_argument("--cooldown", type=int, default=2, help="bars between entries")
+    g.add_argument("--trend-filter", type=int, default=0,
+                   help="only enter in the direction of the trailing N-day return "
+                        "(engine.trend_regime; 30 is the tested value; 0 = off)")
     g.add_argument("--flow-veto", default="",
                    help="comma list of order-flow states that veto an entry, e.g. "
                         "balanced,explosive (engine.flow_state; empty = off)")
