@@ -1,0 +1,245 @@
+{
+  "param": "min_edge_score",
+  "grid": [
+    0.45,
+    0.6,
+    0.75,
+    0.8,
+    0.85
+  ],
+  "rows": [
+    {
+      "label": "min_edge_score=0.45",
+      "value": 0.45,
+      "trades": 52,
+      "return_pct": -3.2418835313201564,
+      "sharpe": -2.3093600724231496,
+      "max_dd_pct": 5.768990711703127,
+      "expectancy_r": -0.08983114878856903
+    },
+    {
+      "label": "min_edge_score=0.6",
+      "value": 0.6,
+      "trades": 40,
+      "return_pct": -1.3148585757331166,
+      "sharpe": -1.0275323082295744,
+      "max_dd_pct": 4.316330319755887,
+      "expectancy_r": -0.037741326913826555
+    },
+    {
+      "label": "min_edge_score=0.75",
+      "value": 0.75,
+      "trades": 15,
+      "return_pct": -0.3334457935738319,
+      "sharpe": -0.5890433428791615,
+      "max_dd_pct": 0.8887621604567395,
+      "expectancy_r": -0.05705379218356346
+    },
+    {
+      "label": "min_edge_score=0.8",
+      "value": 0.8,
+      "trades": 11,
+      "return_pct": 0.3365397552271461,
+      "sharpe": 0.8422834455161092,
+      "max_dd_pct": 0.786262135340538,
+      "expectancy_r": 0.043459274728339534
+    },
+    {
+      "label": "min_edge_score=0.85",
+      "value": 0.85,
+      "trades": 7,
+      "return_pct": 0.47345641672646166,
+      "sharpe": 1.7368110823951874,
+      "max_dd_pct": 0.47172521571492154,
+      "expectancy_r": 0.13244484312351115
+    }
+  ],
+  "plateau": {
+    "chosen": 0.8,
+    "chosen_score": 0.8422834455161092,
+    "chosen_neighbour_mean": 0.573883869758013,
+    "chosen_is_spike": false,
+    "best_point_value": 0.85,
+    "best_point_score": 1.7368110823951874,
+    "agrees": false,
+    "candidate_pool": "interior_non_spike",
+    "n_interior_candidates": 3,
+    "rows": [
+      {
+        "value": 0.45,
+        "score": -2.3093600724231496,
+        "neighbour_mean": -1.0275323082295744,
+        "neighbour_min": -1.0275323082295744,
+        "stability": 0.44494244119818543,
+        "is_spike": false,
+        "full_window": false
+      },
+      {
+        "value": 0.6,
+        "score": -1.0275323082295744,
+        "neighbour_mean": -1.4492017076511554,
+        "neighbour_min": -2.3093600724231496,
+        "stability": 2.2474817131562013,
+        "is_spike": false,
+        "full_window": true
+      },
+      {
+        "value": 0.75,
+        "score": -0.5890433428791615,
+        "neighbour_mean": -0.0926244313567326,
+        "neighbour_min": -1.0275323082295744,
+        "stability": 1.744408659653363,
+        "is_spike": false,
+        "full_window": true
+      },
+      {
+        "value": 0.8,
+        "score": 0.8422834455161092,
+        "neighbour_mean": 0.573883869758013,
+        "neighbour_min": -0.5890433428791615,
+        "stability": -0.6993409950236231,
+        "is_spike": false,
+        "full_window": true
+      },
+      {
+        "value": 0.85,
+        "score": 1.7368110823951874,
+        "neighbour_mean": 0.8422834455161092,
+        "neighbour_min": 0.8422834455161092,
+        "stability": 0.48495973687278626,
+        "is_spike": true,
+        "full_window": false
+      }
+    ]
+  },
+  "walk_forward": {
+    "folds": [
+      {
+        "fold": 0,
+        "train": [
+          0,
+          306
+        ],
+        "test": [
+          323,
+          645
+        ],
+        "best_config": "min_edge_score=0.6",
+        "is_score": 3.3468633579566265,
+        "oos_score": -3.114399754700432,
+        "oos_return_pct": -0.8859197032222932,
+        "oos_max_dd_pct": 1.1755850938387824,
+        "oos_n_trades": 0,
+        "is_rank_of_oos_best": 2,
+        "n_configs": 5
+      },
+      {
+        "fold": 1,
+        "train": [
+          0,
+          629
+        ],
+        "test": [
+          646,
+          968
+        ],
+        "best_config": "min_edge_score=0.8",
+        "is_score": -1.3355342016363756,
+        "oos_score": -1.2204145832136135,
+        "oos_return_pct": -0.06949614262474757,
+        "oos_max_dd_pct": 0.2732181932872695,
+        "oos_n_trades": 0,
+        "is_rank_of_oos_best": 4,
+        "n_configs": 5
+      },
+      {
+        "fold": 2,
+        "train": [
+          0,
+          952
+        ],
+        "test": [
+          969,
+          1291
+        ],
+        "best_config": "min_edge_score=0.8",
+        "is_score": -1.2928469845161548,
+        "oos_score": 0.0,
+        "oos_return_pct": -0.37984239318441526,
+        "oos_max_dd_pct": 0.37984239318441526,
+        "oos_n_trades": 0,
+        "is_rank_of_oos_best": 1,
+        "n_configs": 5
+      },
+      {
+        "fold": 3,
+        "train": [
+          0,
+          1275
+        ],
+        "test": [
+          1292,
+          1614
+        ],
+        "best_config": "min_edge_score=0.85",
+        "is_score": -1.58644362577427,
+        "oos_score": 5.452103878156714,
+        "oos_return_pct": 0.13056210855491024,
+        "oos_max_dd_pct": 0.05963751695088099,
+        "oos_n_trades": 0,
+        "is_rank_of_oos_best": 0,
+        "n_configs": 5
+      },
+      {
+        "fold": 4,
+        "train": [
+          0,
+          1598
+        ],
+        "test": [
+          1615,
+          1937
+        ],
+        "best_config": "min_edge_score=0.85",
+        "is_score": -0.6723346527315412,
+        "oos_score": 8.414084151894311,
+        "oos_return_pct": 0.6027595900713001,
+        "oos_max_dd_pct": 0.048775006047809204,
+        "oos_n_trades": 0,
+        "is_rank_of_oos_best": 0,
+        "n_configs": 5
+      }
+    ],
+    "oos_sharpe": -1.282975325988766,
+    "is_sharpe_mean": -0.308059221340343,
+    "overfit_gap": 0.9749161046484229,
+    "oos_return_pct": -0.6066782515683489,
+    "oos_max_dd_pct": 1.3310158232109348,
+    "periods_per_year": 8766.0,
+    "n_configs_tried": 5,
+    "deflated_sharpe": {
+      "dsr": 0.04982205858802896,
+      "sr0": 0.0263758085040525,
+      "sr_observed": -0.013703060368422858,
+      "n_obs": 1615,
+      "n_trials": 5,
+      "sr_std": 0.02211633503871886,
+      "skew": -3.475916158952971,
+      "kurtosis": 83.50718489205475,
+      "reliable": true,
+      "reason": "",
+      "pass_95": false
+    },
+    "pbo": {
+      "pbo": 0.28125,
+      "n_splits": 16,
+      "n_combos_evaluated": 64,
+      "n_configs": 5,
+      "logit_mean": 0.7122140348536747,
+      "logit_median": 0.6931471805599452,
+      "logit_stdev": 0.8948365710584936,
+      "reliable": true,
+      "interpretation": "elevated: a meaningful share of the ranking is selection noise"
+    }
+  }
+}
