@@ -79,8 +79,8 @@ input int    InpTimeStopBars   = 8;
 input double InpTimeStopMinR   = 0.30;
 input bool   InpEvents         = true;                 // 12-event reversal ladder
 input bool   InpIntrabarCheck  = true;                 // mid-bar flow check at 66% of the bar
-input bool   InpHonestFill   = false;                  // false = engine: a limit filled in a bar is walked from the bar's open (optimistic, see MT5_SYSTEM.md section 7); true = from the first minute that touches it
-input bool   InpShortPeakAsPython = true;              // reproduce engine: short peak_r measured from the high (see README)
+input bool   InpHonestFill   = true;                   // true = engine since the fix: a limit fills at the first minute that touches it and is walked from there; false = the old look-ahead (MT5_SYSTEM.md section 7)
+input bool   InpShortPeakAsPython = false;             // true = the engine's old bug: short peak_r measured from the high
 
 input group "=== Risk (RiskConfig) ==="
 input double InpRiskPct        = 0.75;                 // risk_per_trade_pct
@@ -207,7 +207,7 @@ struct MPos
   };
 MPend  P[];
 int    NP = 0;
-int    g_fillK = 0;                                // honest fill: minute of the bar the model's limit filled in
+int    g_fillK = 0; bool g_fillOpen = true;                                // honest fill: minute of the bar the model's limit filled in
 MPos   Q;                        // one position (max_open_positions = 1)
 int    g_openPrev = 0;
 // risk state
@@ -1028,11 +1028,11 @@ double DetectEvents(int i, string &names)
    return Clamp(1.0 - prod, 0, 1);
   }
 
-void OnBarClose(int i)       // ExitManager.on_bar
+void OnBarClose(int i, double livedHi = 0, double livedLo = 0)       // ExitManager.on_bar
   {
    HBar b = B[i];
    Q.bars_held++;
-   UpdExtremes(b.h, b.l);
+   if(livedHi > 0) UpdExtremes(livedHi, livedLo); else UpdExtremes(b.h, b.l);
    double sg = SigmaOf(b);
    bool stopChanged = false;
    // chandelier trail
@@ -1077,12 +1077,18 @@ void ProcessPosBar(int i)
    for(int k = k0; k < MN; k++)
      {
       if(!Q.open) return;
-      MinuteStep(k, i, fresh && k == k0);
+      MinuteStep(k, i, fresh && k == k0 && !g_fillOpen);
       if(!Q.open) return;
       if(k + 1 == target && k + 1 >= 2) { if(IntrabarCheck(k + 1, i)) return; }
      }
    if(!Q.open) return;
-   OnBarClose(i);
+   double lh = 0, ll = 0;
+   if(fresh && k0 > 0)            // the extremes the position actually lived through
+     {
+      lh = M_h[k0]; ll = M_l[k0];
+      for(int k = k0 + 1; k < MN; k++) { lh = MathMax(lh, M_h[k]); ll = MathMin(ll, M_l[k]); }
+     }
+   OnBarClose(i, lh, ll);
   }
 
 void ServicePending(int i)
@@ -1092,13 +1098,13 @@ void ServicePending(int i)
      {
       if(!P[p].active) continue;
       double fill = 0;
-      g_fillK = 0;
+      g_fillK = 0; g_fillOpen = true;
       if(InpHonestFill)
         {
-         for(int k = 0; k < MN && !Q.open; k++)
+         for(int k = 0; k < MN; k++)
            {
-            if(P[p].side > 0 && M_l[k] <= P[p].level) { fill = MathMin(M_o[k], P[p].level); g_fillK = k; break; }
-            if(P[p].side < 0 && M_h[k] >= P[p].level) { fill = MathMax(M_o[k], P[p].level); g_fillK = k; break; }
+            if(P[p].side > 0 && M_l[k] <= P[p].level) { fill = MathMin(M_o[k], P[p].level); g_fillK = k; g_fillOpen = M_o[k] <= P[p].level; break; }
+            if(P[p].side < 0 && M_h[k] >= P[p].level) { fill = MathMax(M_o[k], P[p].level); g_fillK = k; g_fillOpen = M_o[k] >= P[p].level; break; }
            }
         }
       else if(P[p].side > 0) { if(b.l <= P[p].level) fill = MathMin(b.o, P[p].level); }

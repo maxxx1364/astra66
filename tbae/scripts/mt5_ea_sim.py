@@ -50,8 +50,8 @@ FS_UNREADY, FS_MAX, FS_EXPLOSIVE, FS_PRESSURE, FS_BALANCED, FS_QUIET, FS_STRONG,
 class Inputs:
     tf: int = 60
     min_edge_score: float = 0.45
-    honest_fill: bool = False     # True: a limit fills at the first minute that touches it and the
-                                  # position is walked from that minute, not from the bar's open
+    honest_fill: bool = True      # engine default since the fix: a limit fills at the first minute that
+                                  # touches it and the position is walked from that minute
     cooldown_bars: int = 2
     max_signals_day: int = 8
     flow_veto: str = "balanced,explosive"
@@ -76,7 +76,7 @@ class Inputs:
     time_stop_min_r: float = 0.30
     events: bool = True
     intrabar_check: bool = True
-    short_peak_as_python: bool = True
+    short_peak_as_python: bool = False      # True = the engine's old bug (short peak from the high)
     risk_pct: float = 0.75
     ramp: bool = True
     vol_target_pct: float = 30.0
@@ -1046,10 +1046,10 @@ class EA:
                 add(sev * 0.30, "rsi_reversal")
         return clamp(1.0 - prod, 0, 1), names
 
-    def on_bar_close(self, i: int) -> None:
+    def on_bar_close(self, i: int, lived: tuple[float, float] | None = None) -> None:
         I, Q, b = self.I, self.Q, self.B[i]
         Q.bars_held += 1
-        self.upd_extremes(b.h, b.l)
+        self.upd_extremes(*(lived or (b.h, b.l)))
         sg = self.sigma_of(b)
         changed = False
         if Q.peak_r >= I.trail_start_r:
@@ -1095,30 +1095,34 @@ class EA:
     def process_pos_bar(self, i: int) -> None:
         I = self.I
         target = int(I.tf * 0.66) if (I.events and I.intrabar_check) else -1
-        k0 = self.fill_k if (I.honest_fill and self.Q.entry_index == i) else 0
+        fresh = I.honest_fill and self.Q.entry_index == i
+        k0 = self.fill_k if fresh else 0
         for k in range(k0, len(self.M)):
             if not self.Q.open:
                 return
-            self.minute_step(k, stop_only=(k == k0 and I.honest_fill and self.Q.entry_index == i))
+            self.minute_step(k, stop_only=(fresh and k == k0 and not self.fill_open))
             if not self.Q.open:
                 return
             if k + 1 == target and k + 1 >= 2 and self.intrabar_check(k + 1, i):
                 return
         if self.Q.open:
-            self.on_bar_close(i)
+            lived = None
+            if fresh and k0 > 0:        # the extremes the position actually lived through
+                lived = (max(m[2] for m in self.M[k0:]), min(m[3] for m in self.M[k0:]))
+            self.on_bar_close(i, lived)
 
     def service_pending(self, i: int) -> None:
         b = self.B[i]
         keep = []
         for od in self.P:
-            fill, self.fill_k = 0.0, 0
-            if self.I.honest_fill:
-                for k, m in enumerate(self.M if not self.Q.open else []):
+            fill, self.fill_k, self.fill_open = 0.0, 0, True
+            if self.I.honest_fill:          # BacktestConfig.limit_fill_at_touch_minute
+                for k, m in enumerate(self.M):
                     if od.side > 0 and m[3] <= od.level:
-                        fill, self.fill_k = min(m[1], od.level), k
+                        fill, self.fill_k, self.fill_open = min(m[1], od.level), k, m[1] <= od.level
                         break
                     if od.side < 0 and m[2] >= od.level:
-                        fill, self.fill_k = max(m[1], od.level), k
+                        fill, self.fill_k, self.fill_open = max(m[1], od.level), k, m[1] >= od.level
                         break
             elif od.side > 0:
                 if b.l <= od.level:
@@ -1375,15 +1379,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--data-dir", default="data/binance")
     ap.add_argument("--out", default="../reports/mt5_sim")
     ap.add_argument("--live-from", default="", help="YYYY-MM-DD: execution layer starts here (default: all)")
-    ap.add_argument("--fix-short-peak", action="store_true")
-    ap.add_argument("--honest-fill", action="store_true",
-                    help="fill the model's limit at the first touching minute and walk from there")
+    ap.add_argument("--legacy", action="store_true",
+                    help="reproduce the engine before the fix: limit walked from the bar's open, "
+                         "short peak measured from the high (engine --legacy-limit-fill + old Position)")
     a = ap.parse_args(argv)
     os.makedirs(a.out, exist_ok=True)
     live = 0
     if a.live_from:
         live = int(datetime.fromisoformat(a.live_from).replace(tzinfo=timezone.utc).timestamp() * 1000)
-    inp = Inputs(short_peak_as_python=not a.fix_short_peak, honest_fill=a.honest_fill)
+    inp = Inputs(short_peak_as_python=a.legacy, honest_fill=not a.legacy)
     report: dict[str, Any] = {}
     for sym in [s.strip() for s in a.symbols.split(",") if s.strip()]:
         path = os.path.join(a.data_dir, f"{sym}_1m.csv.gz")

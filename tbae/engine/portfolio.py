@@ -139,8 +139,14 @@ class Position:
     def update_extremes(self, high: float, low: float) -> None:
         self.highest_since_entry = max(self.highest_since_entry, high)
         self.lowest_since_entry = min(self.lowest_since_entry, low) if self.lowest_since_entry else low
-        self.peak_r = max(self.peak_r, self.r_of(self.highest_since_entry))
-        self.trough_r = min(self.trough_r, self.r_of(self.lowest_since_entry))
+        # the favourable extreme is the high for a long and the LOW for a short;
+        # measuring a short's peak from the high left peak_r at 0 for every
+        # short, so breakeven, the chandelier trail and the giveback events
+        # could never arm on that side
+        fav = self.highest_since_entry if self.side > 0 else self.lowest_since_entry
+        adv = self.lowest_since_entry if self.side > 0 else self.highest_since_entry
+        self.peak_r = max(self.peak_r, self.r_of(fav))
+        self.trough_r = min(self.trough_r, self.r_of(adv))
 
     def to_dict(self) -> dict[str, Any]:
         return {
