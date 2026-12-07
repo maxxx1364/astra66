@@ -1,0 +1,245 @@
+{
+  "param": "min_edge_score",
+  "grid": [
+    0.45,
+    0.6,
+    0.75,
+    0.8,
+    0.85
+  ],
+  "rows": [
+    {
+      "label": "min_edge_score=0.45",
+      "value": 0.45,
+      "trades": 536,
+      "return_pct": -10.387506868360564,
+      "sharpe": -0.46953838536611275,
+      "max_dd_pct": 17.383329746465826,
+      "expectancy_r": -0.030891384716347284
+    },
+    {
+      "label": "min_edge_score=0.6",
+      "value": 0.6,
+      "trades": 393,
+      "return_pct": 1.2437282502183225,
+      "sharpe": 0.09671985847525078,
+      "max_dd_pct": 11.184453881006421,
+      "expectancy_r": 0.004627170145274055
+    },
+    {
+      "label": "min_edge_score=0.75",
+      "value": 0.75,
+      "trades": 188,
+      "return_pct": -1.8771673241776008,
+      "sharpe": -0.12186858669461531,
+      "max_dd_pct": 6.647310593191428,
+      "expectancy_r": 0.00033731172615847783
+    },
+    {
+      "label": "min_edge_score=0.8",
+      "value": 0.8,
+      "trades": 115,
+      "return_pct": -1.6064311786173204,
+      "sharpe": -0.13852294313743047,
+      "max_dd_pct": 7.4748426028554675,
+      "expectancy_r": -0.012870747756488901
+    },
+    {
+      "label": "min_edge_score=0.85",
+      "value": 0.85,
+      "trades": 48,
+      "return_pct": 3.562934683689309,
+      "sharpe": 0.5529433781476669,
+      "max_dd_pct": 3.4626146376412867,
+      "expectancy_r": 0.12227029100957597
+    }
+  ],
+  "plateau": {
+    "chosen": 0.8,
+    "chosen_score": -0.13852294313743047,
+    "chosen_neighbour_mean": 0.2155373957265258,
+    "chosen_is_spike": false,
+    "best_point_value": 0.85,
+    "best_point_score": 0.5529433781476669,
+    "agrees": false,
+    "candidate_pool": "interior_non_spike",
+    "n_interior_candidates": 3,
+    "rows": [
+      {
+        "value": 0.45,
+        "score": -0.46953838536611275,
+        "neighbour_mean": 0.09671985847525078,
+        "neighbour_min": 0.09671985847525078,
+        "stability": -0.20598924707686142,
+        "is_spike": false,
+        "full_window": false
+      },
+      {
+        "value": 0.6,
+        "score": 0.09671985847525078,
+        "neighbour_mean": -0.295703486030364,
+        "neighbour_min": -0.46953838536611275,
+        "stability": -4.854622336800264,
+        "is_spike": true,
+        "full_window": true
+      },
+      {
+        "value": 0.75,
+        "score": -0.12186858669461531,
+        "neighbour_mean": -0.020901542331089845,
+        "neighbour_min": -0.13852294313743047,
+        "stability": 1.1366583210203998,
+        "is_spike": false,
+        "full_window": true
+      },
+      {
+        "value": 0.8,
+        "score": -0.13852294313743047,
+        "neighbour_mean": 0.2155373957265258,
+        "neighbour_min": -0.12186858669461531,
+        "stability": 0.8797718553648392,
+        "is_spike": false,
+        "full_window": true
+      },
+      {
+        "value": 0.85,
+        "score": 0.5529433781476669,
+        "neighbour_mean": -0.13852294313743047,
+        "neighbour_min": -0.13852294313743047,
+        "stability": -0.2505192188058667,
+        "is_spike": true,
+        "full_window": false
+      }
+    ]
+  },
+  "walk_forward": {
+    "folds": [
+      {
+        "fold": 0,
+        "train": [
+          0,
+          4327
+        ],
+        "test": [
+          4344,
+          8687
+        ],
+        "best_config": "min_edge_score=0.45",
+        "is_score": 0.662733506216351,
+        "oos_score": 2.1252066294289302,
+        "oos_return_pct": 3.4008022942079164,
+        "oos_max_dd_pct": 2.9129548208841816,
+        "oos_n_trades": 0,
+        "is_rank_of_oos_best": 1,
+        "n_configs": 5
+      },
+      {
+        "fold": 1,
+        "train": [
+          0,
+          8671
+        ],
+        "test": [
+          8688,
+          13031
+        ],
+        "best_config": "min_edge_score=0.6",
+        "is_score": 1.0242105370320336,
+        "oos_score": 0.602140490457575,
+        "oos_return_pct": -1.1688132471993296,
+        "oos_max_dd_pct": 5.479467067298498,
+        "oos_n_trades": 0,
+        "is_rank_of_oos_best": 2,
+        "n_configs": 5
+      },
+      {
+        "fold": 2,
+        "train": [
+          0,
+          13015
+        ],
+        "test": [
+          13032,
+          17375
+        ],
+        "best_config": "min_edge_score=0.6",
+        "is_score": 0.5037106822644247,
+        "oos_score": 2.801405102757005,
+        "oos_return_pct": -2.5608861278576867,
+        "oos_max_dd_pct": 7.90934675354564,
+        "oos_n_trades": 0,
+        "is_rank_of_oos_best": 3,
+        "n_configs": 5
+      },
+      {
+        "fold": 3,
+        "train": [
+          0,
+          17359
+        ],
+        "test": [
+          17376,
+          21719
+        ],
+        "best_config": "min_edge_score=0.85",
+        "is_score": 0.6612789400062096,
+        "oos_score": 0.8902398460916415,
+        "oos_return_pct": 0.5602582328300798,
+        "oos_max_dd_pct": 0.7889128643200664,
+        "oos_n_trades": 0,
+        "is_rank_of_oos_best": 0,
+        "n_configs": 5
+      },
+      {
+        "fold": 4,
+        "train": [
+          0,
+          21703
+        ],
+        "test": [
+          21720,
+          26064
+        ],
+        "best_config": "min_edge_score=0.85",
+        "is_score": 0.6699501540313036,
+        "oos_score": -0.1412279226004804,
+        "oos_return_pct": -0.35797511331568943,
+        "oos_max_dd_pct": 0.3686811766034884,
+        "oos_n_trades": 0,
+        "is_rank_of_oos_best": 2,
+        "n_configs": 5
+      }
+    ],
+    "oos_sharpe": 0.014519189085293935,
+    "is_sharpe_mean": 0.7043767639100645,
+    "overfit_gap": 0.6898575748247706,
+    "oos_return_pct": -0.22536009733520324,
+    "oos_max_dd_pct": 7.9093467535455915,
+    "periods_per_year": 8766.0,
+    "n_configs_tried": 5,
+    "deflated_sharpe": {
+      "dsr": 0.3678804714473003,
+      "sr0": 0.0024446587010987487,
+      "sr_observed": 0.0001550749422113759,
+      "n_obs": 21721,
+      "n_trials": 5,
+      "sr_std": 0.0020498666753859733,
+      "skew": 1.5351373820426935,
+      "kurtosis": 81.82755812318436,
+      "reliable": true,
+      "reason": "",
+      "pass_95": false
+    },
+    "pbo": {
+      "pbo": 0.59375,
+      "n_splits": 16,
+      "n_combos_evaluated": 64,
+      "n_configs": 5,
+      "logit_mean": 0.13234000215908762,
+      "logit_median": 0.0,
+      "logit_stdev": 1.1212159891626707,
+      "reliable": true,
+      "interpretation": "high: the configuration search was fitting noise — discard the best-in-sample pick"
+    }
+  }
+}
