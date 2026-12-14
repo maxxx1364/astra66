@@ -3,8 +3,8 @@
 ### Exchange reachability from this runner
 ```
 FAIL rest: HTTPError: HTTP Error 451: 
-OK   rest_mirror (0.46s)
-OK   vision_archive (0.16s)
+OK   rest_mirror (0.44s)
+OK   vision_archive (0.58s)
 ```
 
 > ### ✅ Real-data study completed
@@ -15,15 +15,15 @@ Costs: fee +2.0000/+1.0000 bp (taker/maker) · slippage +2.0000 bp · ADV 1.6B (
 
 | configuration | trades | return% | Sharpe | maxDD% | win% | E[R] | PF |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| strategy | 378 | -15.14 | -0.95 | 18.08 | 42.1 | -0.0607 | 0.81 |
-| random_entry_control | 613 | -15.21 | -0.75 | 18.61 | 42.6 | -0.0423 | 0.87 |
-| every_bar_control | 143 | -17.87 | -1.93 | 18.18 | 34.3 | -0.2018 | 0.50 |
+| strategy | 362 | -16.64 | -1.09 | 18.42 | 41.4 | -0.0713 | 0.78 |
+| random_entry_control | 343 | -17.07 | -1.15 | 18.18 | 41.1 | -0.0791 | 0.76 |
+| every_bar_control | 179 | -17.37 | -1.60 | 18.22 | 39.7 | -0.1525 | 0.59 |
 
 **verdict:** `exit_logic_dominates_entry_is_decoration`
 
-Decomposition (cash): gross -6,104 − friction 9,039 = net -15,143 · E[R] -0.0607 · n=378
+Decomposition (cash): gross -8,008 − friction 8,633 = net -16,641 · E[R] -0.0713 · n=362
 
-Entry funnel: 1103 signals → 693 fills → 378 positions (fill rate 0.63)
+Entry funnel: 1100 signals → 698 fills → 362 positions (fill rate 0.63)
 
 Accounting errors: **0** (net == gross − costs holds on every trade)
 
@@ -31,48 +31,48 @@ Accounting errors: **0** (net == gross − costs holds on every trade)
 
 | min_edge_score | trades | return% | Sharpe | maxDD% | E[R] |
 |---:|---:|---:|---:|---:|---:|
-| 0.45 | 378 | -15.14 | -0.95 | 18.08 | -0.0607 |
-| 0.6 | 406 | -13.23 | -0.78 | 17.57 | -0.0478 |
-| 0.75 | 176 | +4.38 | +0.39 | 5.16 | +0.0404 |
-| 0.8 | 97 | +4.72 | +0.54 | 3.71 | +0.0781 |
-| 0.85 | 33 | +2.82 | +0.61 | 2.08 | +0.1363 |
+| 0.45 | 362 | -16.64 | -1.09 | 18.42 | -0.0713 |
+| 0.6 | 405 | -13.41 | -0.79 | 16.10 | -0.0501 |
+| 0.75 | 168 | +5.65 | +0.50 | 5.14 | +0.0492 |
+| 0.8 | 95 | +5.94 | +0.68 | 3.29 | +0.0959 |
+| 0.85 | 34 | +2.84 | +0.60 | 1.70 | +0.1175 |
 
-plateau pick: `0.8` (agrees with the best single point: False)
-walk-forward: in-sample Sharpe +0.56 → out-of-sample +0.15 · overfit gap +0.41
-deflated Sharpe: 0.344 (passes 95%: False) · PBO: 0.72 — high: the configuration search was fitting noise — discard the best-in-sample pick
+plateau pick: `0.8` (agrees with the best single point: True)
+walk-forward: in-sample Sharpe +0.41 → out-of-sample +0.32 · overfit gap +0.09
+deflated Sharpe: 0.388 (passes 95%: False) · PBO: 0.70 — high: the configuration search was fitting noise — discard the best-in-sample pick
 
 #### BTCUSDT — filter ablation
 
-baseline: n=378 · E[R] -0.0607 · Sharpe -0.95
+baseline: n=362 · E[R] -0.0713 · Sharpe -1.09
 
 | filter removed | trades | E[R] | Δ E[R] | Δ Sharpe | reading |
 |---|---:|---:|---:|---:|---|
-| trend | 539 | -0.0429 | +0.0179 | +0.24 | review |
-| volatility | 397 | -0.0634 | -0.0027 | +0.01 | review |
-| volume | 361 | -0.0660 | -0.0053 | -0.06 | keep |
-| structure | 382 | -0.0607 | +0.0000 | -0.01 | decoration |
-| momentum | 380 | -0.0604 | +0.0004 | -0.01 | decoration |
-| extension | 375 | -0.0629 | -0.0022 | -0.01 | decoration |
-| timing | 449 | -0.0589 | +0.0019 | +0.00 | review |
-| quality | 356 | -0.0654 | -0.0046 | -0.04 | review |
+| trend | 569 | -0.0404 | +0.0309 | +0.38 | harmful |
+| volatility | 376 | -0.0756 | -0.0043 | +0.02 | decoration |
+| volume | 357 | -0.0743 | -0.0030 | -0.04 | decoration |
+| structure | 387 | -0.0648 | +0.0065 | +0.04 | review |
+| momentum | 375 | -0.0697 | +0.0016 | +0.00 | decoration |
+| extension | 367 | -0.0708 | +0.0005 | +0.02 | decoration |
+| timing | 445 | -0.0600 | +0.0113 | +0.11 | review |
+| quality | 350 | -0.0734 | -0.0020 | -0.01 | decoration |
 
 _Δ is (filter removed) − baseline, so a **negative** Δ E[R] means the filter was earning money; `harmful` means removing it improves the result._
 
 ### ETHUSDT
 
-Costs: fee +2.0000/+1.0000 bp (taker/maker) · slippage +2.0000 bp · ADV 972.1M (measured) · tick 0.01
+Costs: fee +2.0000/+1.0000 bp (taker/maker) · slippage +2.0000 bp · ADV 971.9M (measured) · tick 0.01
 
 | configuration | trades | return% | Sharpe | maxDD% | win% | E[R] | PF |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| strategy | 536 | -10.39 | -0.47 | 17.38 | 45.1 | -0.0309 | 0.92 |
-| random_entry_control | 611 | -13.58 | -0.59 | 18.25 | 43.4 | -0.0366 | 0.90 |
-| every_bar_control | 1017 | -13.76 | -0.44 | 18.08 | 45.1 | -0.0272 | 0.94 |
+| strategy | 526 | -7.59 | -0.33 | 15.64 | 45.2 | -0.0262 | 0.94 |
+| random_entry_control | 188 | -18.38 | -1.59 | 18.38 | 38.8 | -0.1650 | 0.60 |
+| every_bar_control | 1047 | -14.59 | -0.46 | 18.47 | 44.5 | -0.0274 | 0.94 |
 
-**verdict:** `exit_logic_dominates_entry_is_decoration`
+**verdict:** `entry_selection_has_edge`
 
-Decomposition (cash): gross +4,679 − friction 15,066 = net -10,388 · E[R] -0.0309 · n=536
+Decomposition (cash): gross +7,474 − friction 15,065 = net -7,591 · E[R] -0.0262 · n=526
 
-Entry funnel: 970 signals → 608 fills → 536 positions (fill rate 0.63)
+Entry funnel: 958 signals → 598 fills → 526 positions (fill rate 0.62)
 
 Accounting errors: **0** (net == gross − costs holds on every trade)
 
@@ -80,48 +80,48 @@ Accounting errors: **0** (net == gross − costs holds on every trade)
 
 | min_edge_score | trades | return% | Sharpe | maxDD% | E[R] |
 |---:|---:|---:|---:|---:|---:|
-| 0.45 | 536 | -10.39 | -0.47 | 17.38 | -0.0309 |
-| 0.6 | 393 | +1.24 | +0.10 | 11.18 | +0.0046 |
-| 0.75 | 188 | -1.88 | -0.12 | 6.65 | +0.0003 |
-| 0.8 | 115 | -1.61 | -0.14 | 7.47 | -0.0129 |
-| 0.85 | 48 | +3.56 | +0.55 | 3.46 | +0.1223 |
+| 0.45 | 526 | -7.59 | -0.33 | 15.64 | -0.0262 |
+| 0.6 | 384 | +4.91 | +0.29 | 9.87 | +0.0176 |
+| 0.75 | 179 | +1.08 | +0.11 | 5.69 | +0.0230 |
+| 0.8 | 113 | +2.60 | +0.27 | 5.38 | +0.0437 |
+| 0.85 | 48 | +4.36 | +0.67 | 3.04 | +0.1527 |
 
 plateau pick: `0.8` (agrees with the best single point: False)
-walk-forward: in-sample Sharpe +0.70 → out-of-sample +0.01 · overfit gap +0.69
-deflated Sharpe: 0.368 (passes 95%: False) · PBO: 0.59 — high: the configuration search was fitting noise — discard the best-in-sample pick
+walk-forward: in-sample Sharpe +0.91 → out-of-sample +0.26 · overfit gap +0.64
+deflated Sharpe: 0.351 (passes 95%: False) · PBO: 0.78 — high: the configuration search was fitting noise — discard the best-in-sample pick
 
 #### ETHUSDT — filter ablation
 
-baseline: n=536 · E[R] -0.0309 · Sharpe -0.47
+baseline: n=526 · E[R] -0.0262 · Sharpe -0.33
 
 | filter removed | trades | E[R] | Δ E[R] | Δ Sharpe | reading |
 |---|---:|---:|---:|---:|---|
-| trend | 790 | +0.0060 | +0.0369 | +0.45 | harmful |
-| volatility | 586 | -0.0106 | +0.0203 | +0.30 | harmful |
-| volume | 535 | -0.0445 | -0.0136 | -0.24 | keep |
-| structure | 529 | -0.0368 | -0.0059 | -0.10 | keep |
-| momentum | 524 | -0.0296 | +0.0013 | +0.05 | review |
-| extension | 549 | -0.0296 | +0.0013 | +0.03 | decoration |
-| timing | 620 | -0.0250 | +0.0059 | +0.06 | review |
-| quality | 528 | -0.0476 | -0.0167 | -0.28 | keep |
+| trend | 777 | +0.0190 | +0.0452 | +0.67 | harmful |
+| volatility | 580 | -0.0016 | +0.0246 | +0.35 | harmful |
+| volume | 533 | -0.0322 | -0.0060 | -0.12 | keep |
+| structure | 533 | -0.0261 | +0.0001 | -0.01 | decoration |
+| momentum | 515 | -0.0195 | +0.0067 | +0.11 | review |
+| extension | 539 | -0.0251 | +0.0011 | +0.02 | decoration |
+| timing | 607 | -0.0272 | -0.0010 | -0.09 | keep |
+| quality | 536 | -0.0360 | -0.0098 | -0.17 | keep |
 
 _Δ is (filter removed) − baseline, so a **negative** Δ E[R] means the filter was earning money; `harmful` means removing it improves the result._
 
 ### SOLUSDT
 
-Costs: fee +2.0000/+1.0000 bp (taker/maker) · slippage +2.0000 bp · ADV 452.7M (measured) · tick 0.01
+Costs: fee +2.0000/+1.0000 bp (taker/maker) · slippage +2.0000 bp · ADV 446.9M (measured) · tick 0.01
 
 | configuration | trades | return% | Sharpe | maxDD% | win% | E[R] | PF |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| strategy | 425 | +7.77 | +0.41 | 7.44 | 51.5 | +0.0590 | 1.08 |
-| random_entry_control | 347 | -16.97 | -1.02 | 18.08 | 41.8 | -0.0883 | 0.80 |
-| every_bar_control | 393 | -18.06 | -1.09 | 18.06 | 44.3 | -0.1204 | 0.80 |
+| strategy | 405 | +3.29 | +0.20 | 6.64 | 51.4 | +0.0380 | 1.04 |
+| random_entry_control | 532 | -17.14 | -0.82 | 18.66 | 43.6 | -0.0756 | 0.86 |
+| every_bar_control | 353 | -17.43 | -1.10 | 18.12 | 44.2 | -0.1299 | 0.78 |
 
 **verdict:** `entry_selection_has_edge`
 
-Decomposition (cash): gross +21,340 − friction 13,571 = net +7,769 · E[R] +0.0590 · n=425
+Decomposition (cash): gross +15,750 − friction 12,464 = net +3,286 · E[R] +0.0380 · n=405
 
-Entry funnel: 807 signals → 483 fills → 425 positions (fill rate 0.60)
+Entry funnel: 758 signals → 454 fills → 405 positions (fill rate 0.60)
 
 Accounting errors: **0** (net == gross − costs holds on every trade)
 
@@ -129,52 +129,52 @@ Accounting errors: **0** (net == gross − costs holds on every trade)
 
 | min_edge_score | trades | return% | Sharpe | maxDD% | E[R] |
 |---:|---:|---:|---:|---:|---:|
-| 0.45 | 425 | +7.77 | +0.41 | 7.44 | +0.0590 |
-| 0.6 | 295 | +14.84 | +0.88 | 5.24 | +0.1163 |
-| 0.75 | 118 | +4.38 | +0.46 | 4.05 | +0.1113 |
-| 0.8 | 68 | +7.10 | +0.92 | 1.81 | +0.2420 |
-| 0.85 | 27 ⚠️ | +8.30 | +1.89 | 1.08 | +0.5702 |
+| 0.45 | 405 | +3.29 | +0.20 | 6.64 | +0.0380 |
+| 0.6 | 280 | +8.07 | +0.52 | 5.77 | +0.0699 |
+| 0.75 | 115 | +4.79 | +0.50 | 4.06 | +0.1207 |
+| 0.8 | 63 | +7.37 | +0.99 | 1.71 | +0.2696 |
+| 0.85 | 26 ⚠️ | +8.11 | +1.92 | 0.71 | +0.5703 |
 
 plateau pick: `0.8` (agrees with the best single point: False)
-walk-forward: in-sample Sharpe +2.51 → out-of-sample +1.44 · overfit gap +1.06
-deflated Sharpe: 0.904 (passes 95%: False) · PBO: 0.14 — low: in-sample selection mostly carries out-of-sample
+walk-forward: in-sample Sharpe +2.33 → out-of-sample +1.73 · overfit gap +0.60
+deflated Sharpe: 0.992 (passes 95%: True) · PBO: 0.03 — low: in-sample selection mostly carries out-of-sample
 
 > ⚠️ **1 of 5 grid points have n < 30** (0.85). Their Sharpe values are noise. The CLI computes the plateau, walk-forward and PBO over **all** grid points, so those three readings just above are contaminated by these rows — read the filtered pick below instead.
 
-> **plateau pick over the 4 grid points with n ≥ 30: `0.75`** (best single point `0.8`, agrees: False, spikes: [0.6, 0.8])
+> **plateau pick over the 4 grid points with n ≥ 30: `0.75`** (best single point `0.8`, agrees: False, spikes: [])
 
 #### SOLUSDT — filter ablation
 
-baseline: n=425 · E[R] +0.0590 · Sharpe +0.41
+baseline: n=405 · E[R] +0.0380 · Sharpe +0.20
 
 | filter removed | trades | E[R] | Δ E[R] | Δ Sharpe | reading |
 |---|---:|---:|---:|---:|---|
-| trend | 651 | +0.0637 | +0.0047 | -0.09 | keep |
-| volatility | 485 | +0.0650 | +0.0060 | +0.02 | review |
-| volume | 426 | +0.0530 | -0.0060 | -0.08 | keep |
-| structure | 421 | +0.0628 | +0.0038 | +0.05 | decoration |
-| momentum | 411 | +0.0492 | -0.0098 | -0.16 | keep |
-| extension | 432 | +0.0603 | +0.0013 | +0.04 | decoration |
-| timing | 519 | +0.0458 | -0.0132 | -0.23 | keep |
-| quality | 429 | +0.0538 | -0.0052 | -0.05 | decoration |
+| trend | 629 | +0.0517 | +0.0137 | +0.06 | review |
+| volatility | 461 | +0.0445 | +0.0065 | +0.00 | review |
+| volume | 407 | +0.0373 | -0.0007 | -0.00 | decoration |
+| structure | 403 | +0.0529 | +0.0149 | +0.16 | review |
+| momentum | 390 | +0.0381 | +0.0001 | -0.04 | decoration |
+| extension | 412 | +0.0439 | +0.0059 | +0.11 | review |
+| timing | 501 | +0.0349 | -0.0031 | -0.10 | keep |
+| quality | 412 | +0.0406 | +0.0026 | +0.04 | decoration |
 
 _Δ is (filter removed) − baseline, so a **negative** Δ E[R] means the filter was earning money; `harmful` means removing it improves the result._
 
 ### XRPUSDT
 
-Costs: fee +2.0000/+1.0000 bp (taker/maker) · slippage +2.0000 bp · ADV 208.6M (measured) · tick 0.0001
+Costs: fee +2.0000/+1.0000 bp (taker/maker) · slippage +2.0000 bp · ADV 206.5M (measured) · tick 0.0001
 
 | configuration | trades | return% | Sharpe | maxDD% | win% | E[R] | PF |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| strategy | 523 | +9.28 | +0.46 | 12.21 | 49.1 | +0.0488 | 1.09 |
-| random_entry_control | 172 | -18.26 | -1.70 | 18.26 | 34.3 | -0.1967 | 0.59 |
-| every_bar_control | 248 | -15.50 | -1.08 | 18.06 | 42.3 | -0.0923 | 0.74 |
+| strategy | 520 | +7.30 | +0.37 | 13.40 | 48.8 | +0.0399 | 1.07 |
+| random_entry_control | 205 | -18.12 | -1.57 | 18.12 | 36.6 | -0.1620 | 0.62 |
+| every_bar_control | 227 | -18.15 | -1.35 | 18.38 | 39.2 | -0.1330 | 0.67 |
 
 **verdict:** `entry_selection_has_edge`
 
-Decomposition (cash): gross +26,781 − friction 17,496 = net +9,285 · E[R] +0.0488 · n=523
+Decomposition (cash): gross +24,833 − friction 17,537 = net +7,296 · E[R] +0.0399 · n=520
 
-Entry funnel: 925 signals → 582 fills → 523 positions (fill rate 0.63)
+Entry funnel: 923 signals → 579 fills → 520 positions (fill rate 0.63)
 
 Accounting errors: **0** (net == gross − costs holds on every trade)
 
@@ -182,34 +182,34 @@ Accounting errors: **0** (net == gross − costs holds on every trade)
 
 | min_edge_score | trades | return% | Sharpe | maxDD% | E[R] |
 |---:|---:|---:|---:|---:|---:|
-| 0.45 | 523 | +9.28 | +0.46 | 12.21 | +0.0488 |
-| 0.6 | 360 | +20.09 | +1.08 | 4.56 | +0.1050 |
-| 0.75 | 120 | +12.31 | +1.09 | 5.09 | +0.1916 |
-| 0.8 | 51 | -0.13 | -0.01 | 5.49 | +0.0443 |
-| 0.85 | 16 ⚠️ | +1.57 | +0.50 | 1.58 | +0.2775 |
+| 0.45 | 520 | +7.30 | +0.37 | 13.40 | +0.0399 |
+| 0.6 | 358 | +17.90 | +0.97 | 5.63 | +0.0941 |
+| 0.75 | 122 | +13.08 | +1.14 | 5.33 | +0.2010 |
+| 0.8 | 52 | +3.38 | +0.48 | 2.96 | +0.1460 |
+| 0.85 | 18 ⚠️ | +1.08 | +0.36 | 1.62 | +0.1719 |
 
-plateau pick: `0.8` (agrees with the best single point: False)
-walk-forward: in-sample Sharpe +1.08 → out-of-sample +0.50 · overfit gap +0.58
-deflated Sharpe: 0.536 (passes 95%: False) · PBO: 0.39 — elevated: a meaningful share of the ranking is selection noise
+plateau pick: `0.6` (agrees with the best single point: False)
+walk-forward: in-sample Sharpe +1.12 → out-of-sample +0.69 · overfit gap +0.43
+deflated Sharpe: 0.701 (passes 95%: False) · PBO: 0.41 — elevated: a meaningful share of the ranking is selection noise
 
 > ⚠️ **1 of 5 grid points have n < 30** (0.85). Their Sharpe values are noise. The CLI computes the plateau, walk-forward and PBO over **all** grid points, so those three readings just above are contaminated by these rows — read the filtered pick below instead.
 
-> **plateau pick over the 4 grid points with n ≥ 30: `0.6`** (best single point `0.75`, agrees: False, spikes: [0.75])
+> **plateau pick over the 4 grid points with n ≥ 30: `0.6`** (best single point `0.75`, agrees: False, spikes: [])
 
 #### XRPUSDT — filter ablation
 
-baseline: n=523 · E[R] +0.0488 · Sharpe +0.46
+baseline: n=520 · E[R] +0.0399 · Sharpe +0.37
 
 | filter removed | trades | E[R] | Δ E[R] | Δ Sharpe | reading |
 |---|---:|---:|---:|---:|---|
-| trend | 753 | +0.0179 | -0.0308 | -0.46 | keep |
-| volatility | 563 | +0.0704 | +0.0216 | +0.24 | harmful |
-| volume | 531 | +0.0502 | +0.0015 | +0.03 | decoration |
-| structure | 517 | +0.0405 | -0.0083 | -0.14 | keep |
-| momentum | 493 | +0.0489 | +0.0001 | +0.01 | review |
-| extension | 534 | +0.0506 | +0.0019 | +0.00 | decoration |
-| timing | 624 | +0.0697 | +0.0210 | +0.36 | harmful |
-| quality | 533 | +0.0488 | +0.0000 | +0.02 | decoration |
+| trend | 748 | +0.0180 | -0.0219 | -0.39 | keep |
+| volatility | 566 | +0.0585 | +0.0187 | +0.19 | review |
+| volume | 529 | +0.0401 | +0.0002 | +0.01 | decoration |
+| structure | 516 | +0.0291 | -0.0108 | -0.18 | keep |
+| momentum | 494 | +0.0400 | +0.0001 | -0.01 | decoration |
+| extension | 531 | +0.0417 | +0.0018 | +0.02 | decoration |
+| timing | 624 | +0.0706 | +0.0308 | +0.46 | harmful |
+| quality | 531 | +0.0387 | -0.0012 | +0.00 | decoration |
 
 _Δ is (filter removed) − baseline, so a **negative** Δ E[R] means the filter was earning money; `harmful` means removing it improves the result._
 
@@ -217,15 +217,15 @@ _Δ is (filter removed) − baseline, so a **negative** Δ E[R] means the filter
 
 | symbol | trades | return% | maxDD% | win% | E[R] | gross$ | friction$ | net$ |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| BTCUSDT | 378 | -15.14 | 18.08 | 42.1 | -0.0607 | -6,104 | 9,039 | -15,143 |
-| ETHUSDT | 536 | -10.39 | 17.38 | 45.1 | -0.0309 | +4,679 | 15,066 | -10,388 |
-| SOLUSDT | 425 | +7.77 | 7.44 | 51.5 | +0.0590 | +21,340 | 13,571 | +7,769 |
-| XRPUSDT | 523 | +9.28 | 12.21 | 49.1 | +0.0488 | +26,781 | 17,496 | +9,285 |
-| **pooled** | **1862** | — | — | — | **+0.0059** | **+46,695** | **55,171** | **-8,477** |
+| BTCUSDT | 362 | -16.64 | 18.42 | 41.4 | -0.0713 | -8,008 | 8,633 | -16,641 |
+| ETHUSDT | 526 | -7.59 | 15.64 | 45.2 | -0.0262 | +7,474 | 15,065 | -7,591 |
+| SOLUSDT | 405 | +3.29 | 6.64 | 51.4 | +0.0380 | +15,750 | 12,464 | +3,286 |
+| XRPUSDT | 520 | +7.30 | 13.40 | 48.8 | +0.0399 | +24,833 | 17,537 | +7,296 |
+| **pooled** | **1813** | — | — | — | **-0.0019** | **+40,049** | **53,699** | **-13,650** |
 
-Signals 3805 → fills 2366 → positions 1862 · accounting errors **0** · friction ÷ gross = 1.18
+Signals 3739 → fills 2329 → positions 1813 · accounting errors **0** · friction ÷ gross = 1.34
 
-> ✅ **pooled n = 1862 ≥ 569** — the study now has 80% power to detect a 0.10R per-trade edge, so the pooled E[R] can be read as evidence and not only as description. The individual symbols still cannot.
+> ✅ **pooled n = 1813 ≥ 569** — the study now has 80% power to detect a 0.10R per-trade edge, so the pooled E[R] can be read as evidence and not only as description. The individual symbols still cannot.
 
 > positive E[R] in 2 of 4 symbols (SOLUSDT, XRPUSDT). An edge that appears in only one symbol is a symbol-specific story, not an edge.
 
