@@ -20,6 +20,8 @@ Candidates (fixed before any result was seen; FLOW_STATE.md §3 is the source):
         enter in the direction of the 30-day trend.  (+0.11 / +0.09 R before
         entries in the attribution study.)
 ``FB+T``, ``ER+T``  the same, only when the side agrees with the 30-day trend.
+``B``, ``B+T``  reference only (added for the robustness run): the same block
+        breakout with **no** flow condition, to show what the flow adds.
 
 Control: random blocks with a random side, same count as the candidate, same
 entry path (three seeds pooled).
@@ -48,7 +50,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 SPLIT_MS = int(dt.datetime(2025, 6, 1, tzinfo=dt.timezone.utc).timestamp() * 1000)
 LOOKBACK = 20
-CANDIDATES = ("FB", "FB+T", "ER", "ER+T", "PC")
+CANDIDATES = ("FB", "FB+T", "ER", "ER+T", "PC", "B", "B+T")
 
 
 @dataclass
@@ -81,11 +83,12 @@ def candidate_entries(bars: list[Any], blocks: list[Any], trend: list[int],
         dp = blk.delta_pct or 0.0
         tr = trend[i] if i < len(trend) else 0
         # FB: breakout carried by max/strong flow in the break's direction
-        side = 0
-        if blk.close > hi and dp > 0:
-            side = 1
-        elif blk.close < lo and dp < 0:
-            side = -1
+        brk = 1 if blk.close > hi else (-1 if blk.close < lo else 0)
+        if brk:
+            out["B"][i] = ExtSignal(i, brk, "trend")
+            if tr == brk:
+                out["B+T"][i] = ExtSignal(i, brk, "trend")
+        side = brk if (brk > 0 and dp > 0) or (brk < 0 and dp < 0) else 0
         if side and blk.state in ("max", "strong"):
             out["FB"][i] = ExtSignal(i, side, "trend")
             if tr == side:
@@ -109,8 +112,8 @@ def control_entries(decision_bars: list[int], n: int, seed: int) -> dict[int, Ex
     return {i: ExtSignal(i, rng.choice((-1, 1)), "control") for i in picks}
 
 
-def _run_symbol(job: tuple[str, str, int, float, str]) -> list[dict[str, Any]]:
-    sym, path, tf, stop, tier = job
+def _run_symbol(job: tuple[str, str, int, float, str, int, tuple[str, ...]]) -> list[dict[str, Any]]:
+    sym, path, tf, stop, tier, lookback, names = job
     from app import cli
     from engine import backtest as BT
     from engine.exits import ExitConfig
@@ -126,7 +129,7 @@ def _run_symbol(job: tuple[str, str, int, float, str]) -> list[dict[str, Any]]:
     bars = res.bars
     blocks = blocks_for_bars(bars)
     trend = trend_sign_for_bars(bars, 30)
-    cands = candidate_entries(bars, blocks, trend)
+    cands = candidate_entries(bars, blocks, trend, lookback)
     decision = [i for i in range(1, len(blocks)) if blocks[i] is not None and blocks[i] is not blocks[i - 1]]
     xcfg_kw = {"stop_mode": "sigma", "stop_sigma_mult": stop, "max_stop_pct": max(1.6, 1.6 * stop / 4.4)}
 
@@ -143,11 +146,11 @@ def _run_symbol(job: tuple[str, str, int, float, str]) -> list[dict[str, Any]]:
                              "side": "long" if t.side > 0 else "short", "exit_reason": t.exit_reason,
                              "r_gross": t.gross_pnl / t.risk_cash, "r_net": t.r_multiple})
 
-    for name in CANDIDATES:
+    for name in names:
         run(name, cands[name])
         for seed in (1, 2, 3):
             run(f"{name}~ctrl", control_entries(decision, len(cands[name]), seed * 1000 + len(name)))
-    print(f"[{sym}] " + "  ".join(f"{c}:{len(cands[c])}" for c in CANDIDATES), flush=True)
+    print(f"[{sym}] " + "  ".join(f"{c}:{len(cands[c])}" for c in names), flush=True)
     return rows
 
 
@@ -190,6 +193,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--tf", type=int, default=60)
     ap.add_argument("--stop", type=float, default=8.8, help="stop in sigma (8.8 = cheapest in COST_REDUCTION.md)")
     ap.add_argument("--tier", default="low", choices=("low", "retail"))
+    ap.add_argument("--lookback", type=int, default=LOOKBACK, help="blocks in the breakout range")
+    ap.add_argument("--candidates", default="FB,FB+T,ER,ER+T,PC")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--out", default="../reports/flow_entry")
     a = ap.parse_args(argv)
@@ -200,7 +205,8 @@ def main(argv: list[str] | None = None) -> int:
             hits = sorted(glob.glob(os.path.join(a.data_dir, f"{s}_1m_*.csv.gz")))
             p = hits[-1] if hits else p
         if os.path.exists(p):
-            jobs.append((s, p, a.tf, a.stop, a.tier))
+            jobs.append((s, p, a.tf, a.stop, a.tier, a.lookback,
+                         tuple(c.strip() for c in a.candidates.split(",") if c.strip())))
     rows: list[dict[str, Any]] = []
     with ProcessPoolExecutor(max_workers=a.workers) as ex:
         for part in ex.map(_run_symbol, jobs):
@@ -213,7 +219,7 @@ def main(argv: list[str] | None = None) -> int:
     summ = summarise(rows)
     with open(os.path.join(a.out, "summary.json"), "w") as fh:
         json.dump(summ, fh, indent=1)
-    print(f"tf {a.tf}  stop {a.stop}σ  fees {a.tier}")
+    print(f"tf {a.tf}  stop {a.stop}σ  fees {a.tier}  lookback {a.lookback}")
     print(f"{'cand':6} {'n':>5} {'gross':>7} {'net':>7} {'t':>5} {'h1':>7} {'h2':>7} {'ctl h2':>7} {'ctl':>7}  pass")
     for r in summ:
         print(f"{r['candidate']:6} {r['all']['n']:5d} {r['gross']:+7.3f} {r['all']['mean']:+7.3f} {r['all']['t']:+5.1f} "
