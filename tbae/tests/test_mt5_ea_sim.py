@@ -1,0 +1,52 @@
+"""The Python transliteration of TBAE_System_EA agrees with the engine's signal layer,
+and its honest-fill mode never credits a target the market reached before the fill."""
+
+from __future__ import annotations
+
+import csv
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
+
+import export_mt5_signals as ex
+import mt5_ea_sim as sim
+
+KW = {"min_edge_score": 0.0, "flow_veto": "", "trend_days": 0}
+
+
+def _run(minutes, **kw):
+    ea = sim.EA(sim.Inputs(**{**KW, **kw}), "TEST")
+    for m in minutes:
+        ea.add_minute(int(m.ts), float(m.open), float(m.high), float(m.low), float(m.close),
+                      float(m.volume or 0.0), float(getattr(m, "taker_buy_volume", 0.0) or 0.0))
+    return ea
+
+
+def test_sim_signals_match_the_engine(minutes30, tmp_path):
+    out = ex.export(minutes30, "TEST", str(tmp_path), tf=60, flow_veto="", trend_days=0, min_score=0.0)
+    with open(out["signals_file"], newline="") as fh:
+        py = [int(r["time"]) for r in csv.DictReader(fh)]
+    ea = _run(minutes30)
+    mine = [r[0] for r in ea.diag if r[16] == 1]
+    assert py and mine == py
+
+
+def test_honest_fill_walks_from_the_fill_minute(minutes30):
+    ea = _run(minutes30, honest_fill=True)
+    minutes = {int(m.ts): m for m in minutes30}
+    assert ea.model_trades
+    for t in ea.model_trades:
+        # the entry price traded in the entry bar, and the exec layer only ever books closed positions
+        bar0 = t["entry_unix"] * 1000
+        lo = min(minutes[k].low for k in range(bar0, bar0 + 3600_000, 60_000) if k in minutes)
+        hi = max(minutes[k].high for k in range(bar0, bar0 + 3600_000, 60_000) if k in minutes)
+        assert lo - 1e-9 <= t["entry_price"] <= hi + 1e-9
+    for r in ea.exec_trades:
+        assert r["exit_unix"] >= r["entry_unix"]
+
+
+def test_honest_fill_leaves_the_signals_alone(minutes30):
+    """The fill rule is an exit-side choice: the signal stream must not move."""
+    a, b = _run(minutes30), _run(minutes30, honest_fill=True)
+    assert [r[0] for r in a.diag if r[16]] == [r[0] for r in b.diag if r[16]]

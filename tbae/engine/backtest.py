@@ -83,6 +83,13 @@ class BacktestConfig:
     #: exits *initiate* — they cross the spread and pay taker.  Set False to
     #: charge every exit leg as a taker (a conservative, exchange-agnostic view).
     target_exits_are_maker: bool = True
+    #: A resting limit fills at the first minute of the bar that trades through
+    #: it, and the position is walked from that minute.  False restores the old
+    #: behaviour — fill "at the bar", walk from the bar's first minute — which
+    #: credits targets and trail extremes the market printed *before* the order
+    #: filled (a look-ahead; on the 2023-12..2026-12 Binance set it inflated net
+    #: E[R] about 3.5x).  Kept only to reproduce old results.
+    limit_fill_at_touch_minute: bool = True
 
     def validate(self) -> "BacktestConfig":
         if self.entry_mode not in ("signal", "random", "every_bar"):
@@ -228,6 +235,8 @@ class Backtester:
         self._orders_expired: int = 0
         self._orders_invalidated: int = 0
         self._pending: list[PendingOrder] = []
+        #: id(position) -> (minute index of the fill, filled at that minute's open)
+        self._fill_minute: dict[int, tuple[int, bool]] = {}
         self._signals: sig_mod.SignalSet | None = None
 
     # ------------------------------------------------------------------ #
@@ -528,9 +537,20 @@ class Backtester:
         if not self._pending:
             return
         still: list[PendingOrder] = []
+        path = bar.minute_path if (self.bcfg.use_intra_bar_path
+                                   and self.bcfg.limit_fill_at_touch_minute) else None
         for od in self._pending:
             filled_price: float | None = None
-            if od.side > 0:
+            fill_k, at_open = 0, True
+            if path:
+                for k, m in enumerate(path):
+                    if od.side > 0 and m.low <= od.level:
+                        filled_price, fill_k, at_open = min(m.open, od.level), k, m.open <= od.level
+                        break
+                    if od.side < 0 and m.high >= od.level:
+                        filled_price, fill_k, at_open = max(m.open, od.level), k, m.open >= od.level
+                        break
+            elif od.side > 0:
                 if bar.low <= od.level:
                     filled_price = min(bar.open, od.level)
             else:
@@ -542,6 +562,10 @@ class Backtester:
                                           preset_stop_distance=od.stop_distance,
                                           maker=od.maker)
                 if pos is not None:
+                    if path:
+                        self._fill_minute[id(pos)] = (fill_k, at_open)
+                        pos.fills[0].minute_index = fill_k
+                        pos.fills[0].ts = path[fill_k].ts
                     open_positions.append(pos)
                     all_positions.append(pos)
                 continue
@@ -658,16 +682,24 @@ class Backtester:
         event_minute = (int(bar.tf * self.xcfg.event_check_elapsed)
                         if (path and self.xcfg.intra_bar_event_check) else -1)
 
+        k0, at_open = self._fill_minute.pop(id(pos), (0, True)) if pos.entry_index == i else (0, True)
+        if path and k0 > 0:
+            path = path[k0:]
         if path:
             # k is the 0-based minute INDEX (what a Fill records, and what a
             # consumer uses to look the minute up in bar.minute_path); the exit
             # manager wants the COUNT of minutes elapsed, which is k + 1.  Passing
             # the count as the index made the last minute of a 15-minute bar report
             # minute_index=15 — out of range, and off by one everywhere else.
-            for k, m in enumerate(path):
+            for k, m in enumerate(path, start=k0):
                 if not pos.open:
                     return
-                self._minute_step(pos, m, i, k)
+                if k == k0 and not at_open:
+                    # the limit filled inside this minute: whether its high or its
+                    # low came first is unknown, so only the stop is checked
+                    self._fill_minute_stop(pos, m, i, k)
+                else:
+                    self._minute_step(pos, m, i, k)
                 if not pos.open:
                     return
                 if k + 1 == event_minute and k + 1 >= 2:
@@ -682,7 +714,10 @@ class Backtester:
             return
 
         # ---- bar close: trailing, semantics, events, time ----
-        dec = self.xmgr.on_bar(pos, self.bars, i, self.ind, curves=self.curves)
+        lived = None
+        if path and k0 > 0:
+            lived = (max(m.high for m in path), min(m.low for m in path))
+        dec = self.xmgr.on_bar(pos, self.bars, i, self.ind, curves=self.curves, extremes=lived)
         if dec.action == "close_all":
             self._close(pos, bar.close, bar.close, bar.ts, i, dec.reason, 1.0,
                         note=dec.note)
@@ -721,6 +756,13 @@ class Backtester:
                         minute_index=k, note=dec.note)
             return True
         return False
+
+    def _fill_minute_stop(self, pos: Position, m: MinuteBar, i: int, k: int) -> None:
+        adverse = m.low if pos.side > 0 else m.high
+        if (adverse <= pos.stop) if pos.side > 0 else (adverse >= pos.stop):
+            self._close(pos, self._stop_ref(pos, m), self._stop_fill(pos, m),
+                        m.ts, i, "stop", 1.0, minute_index=k,
+                        note="stopped in the minute the limit filled")
 
     def _minute_step(self, pos: Position, m: MinuteBar, i: int, k: int) -> None:
         """Resolve one minute of the path against the position's levels."""

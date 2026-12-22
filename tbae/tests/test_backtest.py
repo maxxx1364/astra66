@@ -523,10 +523,15 @@ class TestControlsAndConfig:
             bt_cfg=BacktestConfig(entry_mode="signal"))
         assert cheap.trades and pricey.trades
         assert sum(t.net_pnl for t in cheap.trades) > sum(t.net_pnl for t in pricey.trades)
-        # gross is measured at reference prices, so it is close to cost-independent
-        g_c = sum(t.gross_pnl for t in cheap.trades)
-        g_p = sum(t.gross_pnl for t in pricey.trades)
-        assert g_c == pytest.approx(g_p, rel=0.05)
+        # gross is measured at reference prices, so a trade both runs took has the
+        # same gross per unit whatever it cost.  (Comparing the *sums* was fragile:
+        # costs move the risk gates, one trade out of ~27 swaps for another, and
+        # that single swap moves the total by more than any tolerance.)
+        pc = {t.entry_ts: t for t in pricey.trades}
+        both = [(t, pc[t.entry_ts]) for t in cheap.trades if t.entry_ts in pc]
+        assert len(both) >= 0.8 * len(cheap.trades)
+        for a, b in both:
+            assert a.gross_pnl / a.qty == pytest.approx(b.gross_pnl / b.qty, rel=1e-6, abs=1e-9)
 
     def test_zero_cost_run_has_net_equal_to_gross(self, res):
         r = BT.run_backtest(res, risk_cfg=RiskConfig(costs=CostConfig(

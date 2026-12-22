@@ -305,7 +305,8 @@ def cmd_backtest(args: argparse.Namespace) -> int:
                       stop_sigma_mult=args.stop_sigma)
     bcfg = BT.BacktestConfig(use_intra_bar_path=not args.no_intrabar,
                              adverse_first=not args.optimistic,
-                             entry_mode=args.entry_mode)
+                             entry_mode=args.entry_mode,
+                             limit_fill_at_touch_minute=not getattr(args, "legacy_limit_fill", False))
 
     r = BT.run_backtest(res, signal_cfg=scfg, risk_cfg=rcfg, exit_cfg=xcfg,
                         bt_cfg=bcfg, cohort_curves=curves)
@@ -762,6 +763,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="disable minute-level exit resolution (inflates results)")
     g.add_argument("--optimistic", action="store_true",
                    help="resolve ambiguous intra-bar ordering in our favour")
+    g.add_argument("--legacy-limit-fill", action="store_true",
+                   help="old look-ahead fill: a limit filled in a bar is walked from the bar's "
+                        "first minute (reproduces results before the fix; do not trust them)")
 
     g = p.add_argument_group("sweep / walk-forward")
     g.add_argument("--param", default="min_edge_score",

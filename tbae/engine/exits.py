@@ -460,7 +460,8 @@ class ExitManager:
     # per-bar management
     # ------------------------------------------------------------------ #
     def on_bar(self, pos: Position, bars: Sequence[Bar], i: int, ind: Indicators,
-               *, curves: dict[str, list[PathPoint]] | None = None) -> ExitDecision:
+               *, curves: dict[str, list[PathPoint]] | None = None,
+               extremes: tuple[float, float] | None = None) -> ExitDecision:
         """Bar-close management: re-price the stop, then run the event ladder.
 
         Order matters.  Trailing/re-pricing happens *first* so the event ladder
@@ -470,7 +471,9 @@ class ExitManager:
         c = self.cfg
         bar = bars[i]
         pos.bars_held += 1
-        pos.update_extremes(bar.high, bar.low)
+        # ``extremes`` is the (high, low) the position actually lived through:
+        # on the bar a limit filled in, only the minutes from the fill onward
+        pos.update_extremes(*(extremes or (bar.high, bar.low)))
 
         sigma = self._sigma(bar)
         reprice_note = ""

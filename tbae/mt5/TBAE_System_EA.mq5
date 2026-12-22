@@ -79,7 +79,8 @@ input int    InpTimeStopBars   = 8;
 input double InpTimeStopMinR   = 0.30;
 input bool   InpEvents         = true;                 // 12-event reversal ladder
 input bool   InpIntrabarCheck  = true;                 // mid-bar flow check at 66% of the bar
-input bool   InpShortPeakAsPython = true;              // reproduce engine: short peak_r measured from the high (see README)
+input bool   InpHonestFill   = true;                   // true = engine since the fix: a limit fills at the first minute that touches it and is walked from there; false = the old look-ahead (MT5_SYSTEM.md section 7)
+input bool   InpShortPeakAsPython = false;             // true = the engine's old bug: short peak_r measured from the high
 
 input group "=== Risk (RiskConfig) ==="
 input double InpRiskPct        = 0.75;                 // risk_per_trade_pct
@@ -206,12 +207,15 @@ struct MPos
   };
 MPend  P[];
 int    NP = 0;
+int    g_fillK = 0; bool g_fillOpen = true;                                // honest fill: minute of the bar the model's limit filled in
 MPos   Q;                        // one position (max_open_positions = 1)
 int    g_openPrev = 0;
 // risk state
 double R_equity = 100000.0, R_peak = 100000.0, R_cash = 100000.0, R_dayStart = 100000.0, R_dayPnl = 0;
 long   R_day = -1; int R_tradesToday = 0, R_total = 0, R_consec = 0;
 bool   R_halted = false; string R_haltReason = ""; long R_haltUntil = 0;
+int    g_xSig = -1; ulong g_xTicket = 0;          // broker order placed at the signal bar's close
+bool   g_catchUp = false; int g_catchUpSig = -1;  // model filled, broker did not: enter after the hour is modelled
 // stats
 int    ST_trades = 0, ST_wins = 0; double ST_r = 0, ST_rnet = 0;
 
@@ -754,7 +758,11 @@ bool Better(double cand) { if(Q.dist <= 0) return true; return Q.side > 0 ? cand
 void RiskRollDay(long ts)
   {
    long d = ts / DAY_MS;
-   if(d != R_day) { R_day = d; R_dayStart = R_equity; R_dayPnl = 0; R_tradesToday = 0; }
+   if(d != R_day)
+     {
+      R_day = d; R_dayStart = R_equity; R_dayPnl = 0; R_tradesToday = 0;
+      if(R_halted && R_haltReason == "daily_loss_limit") { R_halted = false; R_haltReason = ""; }   // expires with the day
+     }
   }
 
 bool RiskCanOpen(int side, long ts, int i, string &why)
@@ -827,8 +835,11 @@ void ModelFinish(string reason)
    Q.open = false; Q.reason = reason;
    double rnet = Q.gross_r - Q.cost_px / Q.dist;
    double pnl = rnet * Q.risk_cash;
+   RiskRollDay(B[NB - 1].ts);
    R_dayPnl += pnl; R_total++;
-   if(pnl < 0) R_consec++; else R_consec = 0;
+   // as RiskManager.record_trade: a flat trade counts as a loss and the streak halt starts at the exit bar
+   if(pnl <= 0) R_consec++; else R_consec = 0;
+   if(InpMaxConsecLoss > 0 && R_consec >= InpMaxConsecLoss) { R_halted = true; R_haltReason = "consecutive_losses"; R_haltUntil = NB - 1 + InpHaltBars; }
    ST_trades++; if(rnet > 0) ST_wins++; ST_r += Q.gross_r; ST_rnet += rnet;
    if(InpExportModel && g_fModel != INVALID_HANDLE)
       FileWrite(g_fModel, TimeToString((datetime)(Q.entry_ts / 1000), TIME_DATE | TIME_MINUTES), (long)(Q.entry_ts / 1000),
@@ -847,7 +858,7 @@ void ModelStop(int k, int i)    // stop hit in minute k
    ModelClose(fill, false, "stop");
   }
 
-void MinuteStep(int k, int i)
+void MinuteStep(int k, int i, bool stopOnly = false)
   {
    double probe = Q.side > 0 ? M_h[k] : M_l[k], adverse = Q.side > 0 ? M_l[k] : M_h[k];
    bool stop_in = Q.side > 0 ? adverse <= Q.stop : adverse >= Q.stop;
@@ -860,6 +871,7 @@ void MinuteStep(int k, int i)
       hit[t] = !Q.tfill[t] && rr[t] > 0 && (Q.side > 0 ? probe >= tgt : probe <= tgt);
      }
    if(stop_in) { ModelStop(k, i); return; }       // adverse_first covers stop+target too
+   if(stopOnly) return;                           // honest fill minute: the order of its high and low is unknown
    for(int t = 0; t < 2 && Q.open; t++)
      {
       if(!hit[t]) continue;
@@ -1016,11 +1028,11 @@ double DetectEvents(int i, string &names)
    return Clamp(1.0 - prod, 0, 1);
   }
 
-void OnBarClose(int i)       // ExitManager.on_bar
+void OnBarClose(int i, double livedHi = 0, double livedLo = 0)       // ExitManager.on_bar
   {
    HBar b = B[i];
    Q.bars_held++;
-   UpdExtremes(b.h, b.l);
+   if(livedHi > 0) UpdExtremes(livedHi, livedLo); else UpdExtremes(b.h, b.l);
    double sg = SigmaOf(b);
    bool stopChanged = false;
    // chandelier trail
@@ -1060,15 +1072,23 @@ void OnBarClose(int i)       // ExitManager.on_bar
 void ProcessPosBar(int i)
   {
    int target = (InpEvents && InpIntrabarCheck) ? (int)(InpTF * 0.66) : -1;
-   for(int k = 0; k < MN; k++)
+   bool fresh = InpHonestFill && Q.entry_index == i;
+   int k0 = fresh ? g_fillK : 0;
+   for(int k = k0; k < MN; k++)
      {
       if(!Q.open) return;
-      MinuteStep(k, i);
+      MinuteStep(k, i, fresh && k == k0 && !g_fillOpen);
       if(!Q.open) return;
       if(k + 1 == target && k + 1 >= 2) { if(IntrabarCheck(k + 1, i)) return; }
      }
    if(!Q.open) return;
-   OnBarClose(i);
+   double lh = 0, ll = 0;
+   if(fresh && k0 > 0)            // the extremes the position actually lived through
+     {
+      lh = M_h[k0]; ll = M_l[k0];
+      for(int k = k0 + 1; k < MN; k++) { lh = MathMax(lh, M_h[k]); ll = MathMin(ll, M_l[k]); }
+     }
+   OnBarClose(i, lh, ll);
   }
 
 void ServicePending(int i)
@@ -1078,8 +1098,17 @@ void ServicePending(int i)
      {
       if(!P[p].active) continue;
       double fill = 0;
-      if(P[p].side > 0) { if(b.l <= P[p].level) fill = MathMin(b.o, P[p].level); }
-      else              { if(b.h >= P[p].level) fill = MathMax(b.o, P[p].level); }
+      g_fillK = 0; g_fillOpen = true;
+      if(InpHonestFill)
+        {
+         for(int k = 0; k < MN; k++)
+           {
+            if(P[p].side > 0 && M_l[k] <= P[p].level) { fill = MathMin(M_o[k], P[p].level); g_fillK = k; g_fillOpen = M_o[k] <= P[p].level; break; }
+            if(P[p].side < 0 && M_h[k] >= P[p].level) { fill = MathMax(M_o[k], P[p].level); g_fillK = k; g_fillOpen = M_o[k] >= P[p].level; break; }
+           }
+        }
+      else if(P[p].side > 0) { if(b.l <= P[p].level) fill = MathMin(b.o, P[p].level); }
+      else                   { if(b.h >= P[p].level) fill = MathMax(b.o, P[p].level); }
       if(fill > 0) { P[p].active = false; ModelOpen(P[p], i, fill); continue; }
       if(i - P[p].created >= P[p].ttl) { P[p].active = false; if(g_live) ExecCancel(P[p].ticket, true); continue; }
       HBar sb = B[P[p].sig];
@@ -1101,12 +1130,13 @@ void ModelStep(int i)
       if(lvl > 0)
         {
          MPend od; od.active = true; od.side = side; od.sig = si; od.created = i;
-         od.level = lvl; od.dist = PlanDist(si, side); od.ticket = 0;
+         od.level = lvl; od.dist = PlanDist(si, side); od.ticket = (si == g_xSig) ? g_xTicket : 0;
          ArrayResize(P, NP + 1, 16); P[NP++] = od;
         }
      }
    ServicePending(i);
    if(Q.open) ProcessPosBar(i);
+   if(g_catchUp) ExecCatchUp();
    // mark to market
    double unreal = Q.open ? Q.share * Q.qty * Q.side * (B[i].c - Q.entry) : 0;
    R_equity = R_cash + unreal;
@@ -1125,6 +1155,7 @@ void FinishBar()
    Annotate(i);
    ModelStep(i);
    Generate(i);
+   if(g_live && B[i].sig_ok) ExecPlaceForSignal(i);    // the broker order rests from the signal's close, as the model's
    if(InpExportDiag && g_fDiag != INVALID_HANDLE && i >= REF_MIN)
      {
       HBar b = B[i];
@@ -1204,23 +1235,42 @@ bool ExecPosition(ulong &ticket, double &vol, int &side, double &px)
      }
    return false;
   }
-void ExecPlaceLimit(int p)
+ulong ExecPlace(int side, double level, double dist, int sig)
   {
-   if(!InpTrade || g_trade == "") return;
+   if(!InpTrade || g_trade == "") return 0;
    double basis = Basis();
    double eq = AccountInfoDouble(ACCOUNT_EQUITY);
-   double lots = LotsFor(eq * InpRiskPct * RampFraction() / 100.0, P[p].dist);
-   if(lots <= 0) { Print("[TBAE] lot size below minimum – order skipped"); return; }
+   double lots = LotsFor(eq * InpRiskPct * RampFraction() / 100.0, dist);
+   if(lots <= 0) { Print("[TBAE] lot size below minimum – order skipped"); return 0; }
    int dg = (int)SymbolInfoInteger(g_trade, SYMBOL_DIGITS);
-   double lvl = NormalizeDouble(P[p].level + basis, dg);
-   double sl = NormalizeDouble(lvl - P[p].side * P[p].dist, dg);
+   double lvl = NormalizeDouble(level + basis, dg);
+   double sl = NormalizeDouble(lvl - side * dist, dg);
    bool ok;
    double bid = SymbolInfoDouble(g_trade, SYMBOL_BID), ask = SymbolInfoDouble(g_trade, SYMBOL_ASK);
-   string cm = StringFormat("TBAE %s s=%.2f", CAT_NAMES[B[P[p].sig].cat], B[P[p].sig].sig_score);
-   if(P[p].side > 0) ok = (lvl < ask) ? trade.BuyLimit(lots, lvl, g_trade, sl, 0, ORDER_TIME_GTC, 0, cm) : trade.Buy(lots, g_trade, 0, sl, 0, cm);
-   else              ok = (lvl > bid) ? trade.SellLimit(lots, lvl, g_trade, sl, 0, ORDER_TIME_GTC, 0, cm) : trade.Sell(lots, g_trade, 0, sl, 0, cm);
-   if(ok) { P[p].ticket = trade.ResultOrder(); g_execInitVol = lots; g_execBasis = basis; }
-   else PrintFormat("[TBAE] order failed: %d %s", trade.ResultRetcode(), trade.ResultComment());
+   string cm = StringFormat("TBAE %s s=%.2f", CAT_NAMES[B[sig].cat], B[sig].sig_score);
+   if(side > 0) ok = (lvl < ask) ? trade.BuyLimit(lots, lvl, g_trade, sl, 0, ORDER_TIME_GTC, 0, cm) : trade.Buy(lots, g_trade, 0, sl, 0, cm);
+   else         ok = (lvl > bid) ? trade.SellLimit(lots, lvl, g_trade, sl, 0, ORDER_TIME_GTC, 0, cm) : trade.Sell(lots, g_trade, 0, sl, 0, cm);
+   if(!ok) { PrintFormat("[TBAE] order failed: %d %s", trade.ResultRetcode(), trade.ResultComment()); return 0; }
+   g_execInitVol = lots; g_execBasis = basis;
+   return trade.ResultOrder();
+  }
+void ExecPlaceLimit(int p)          // a pending order the model already holds (start-up)
+  {
+   P[p].ticket = ExecPlace(P[p].side, P[p].level, P[p].dist, P[p].sig);
+  }
+void ExecPlaceForSignal(int si)     // the model creates its pending order on the next bar; the broker's rests now
+  {
+   int side = B[si].sig_side;
+   double lvl = PullbackLevel(si, side);
+   if(lvl <= 0) return;
+   g_xSig = si;
+   g_xTicket = ExecPlace(side, lvl, PlanDist(si, side), si);
+  }
+bool BrokerTradeDone(ulong ticket)  // the broker filled this order and is already flat again
+  {
+   if(ticket == 0 || OrderSelect(ticket)) return false;
+   if(!HistoryOrderSelect(ticket)) return false;
+   return HistoryOrderGetInteger(ticket, ORDER_STATE) == ORDER_STATE_FILLED;
   }
 void ExecCancel(ulong ticket, bool closeOrphan)
   {
@@ -1236,7 +1286,24 @@ void ExecOnModelFill(const MPend &od)
   {
    if(!InpTrade) return;
    ulong t; double v, px; int s;
-   if(od.ticket > 0 && OrderSelect(od.ticket)) trade.OrderDelete(od.ticket);   // model filled, broker did not: catch up at market
+   if(od.ticket > 0 && OrderSelect(od.ticket)) trade.OrderDelete(od.ticket);   // model filled, broker did not
+   if(!ExecPosition(t, v, s, px))
+     {
+      // a broker stop already closed this trade inside the hour: do not open it again
+      if(BrokerTradeDone(od.ticket)) { Print("[TBAE] broker trade for this signal already closed"); return; }
+      // catch up at market, but only after the whole hour is modelled and only if the model is still in
+      g_catchUp = true; g_catchUpSig = od.sig;
+      return;
+     }
+   if(ExecPosition(t, v, s, px)) { g_execBasis = px - Q.entry; if(g_execInitVol <= 0) g_execInitVol = v; }
+   ExecSyncStop();
+   ExecSyncShare();
+  }
+void ExecCatchUp()
+  {
+   g_catchUp = false;
+   if(!InpTrade || !Q.open || Q.sig != g_catchUpSig) return;
+   ulong t; double v, px; int s;
    if(!ExecPosition(t, v, s, px))
      {
       double eq = AccountInfoDouble(ACCOUNT_EQUITY);
@@ -1391,6 +1458,7 @@ int OnInit()
    g_live = true;
    // carry the model's open intent onto the broker
    for(int p = 0; p < NP; p++) ExecPlaceLimit(p);
+   if(NB > 0 && B[NB - 1].sig_ok) ExecPlaceForSignal(NB - 1);   // the model's order for it is created next bar
    if(Q.open) Print("[TBAE] model holds a position from history – not mirrored (enter only on fresh signals)");
    EventSetTimer(1);
    return INIT_SUCCEEDED;
@@ -1403,7 +1471,6 @@ void Poll()
    Feed(g_lastMinute + 1, now - 60);
    if(NB != before)
      {
-      for(int p = 0; p < NP; p++) if(P[p].ticket == 0) ExecPlaceLimit(p);
       ExecReconcile();
      }
   }
