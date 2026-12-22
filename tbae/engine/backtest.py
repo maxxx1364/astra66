@@ -68,7 +68,8 @@ class BacktestConfig:
     adverse_first: bool = True
     #: Honour gaps: fill at the minute open when it is beyond the level.
     honour_gaps: bool = True
-    #: ``signal`` | ``random`` | ``every_bar`` (the last two are controls)
+    #: ``signal`` | ``random`` | ``every_bar`` (the last two are controls) |
+    #: ``external`` (``external_entries`` supplies the decisions)
     entry_mode: str = "signal"
     random_seed: int = 20260913
     random_entry_count: int = 0          # 0 = match the number of real signals
@@ -90,9 +91,14 @@ class BacktestConfig:
     #: filled (a look-ahead; on the 2023-12..2026-12 Binance set it inflated net
     #: E[R] about 3.5x).  Kept only to reproduce old results.
     limit_fill_at_touch_minute: bool = True
+    #: ``entry_mode="external"``: decision bar index -> any object with ``index``,
+    #: ``side`` and optionally ``strategy``/``score``.  It takes the same entry path
+    #: as an engine signal (``SignalConfig.entry_timing``), so a research signal is
+    #: judged with exactly the engine's fills, exits, risk gates and costs.
+    external_entries: dict[int, Any] | None = None
 
     def validate(self) -> "BacktestConfig":
-        if self.entry_mode not in ("signal", "random", "every_bar"):
+        if self.entry_mode not in ("signal", "random", "every_bar", "external"):
             raise ValueError(f"unknown entry_mode {self.entry_mode!r}")
         if self.equity_curve_every < 1:
             raise ValueError("equity_curve_every must be >= 1")
@@ -435,6 +441,10 @@ class Backtester:
         """Map ``decision bar index -> signal``."""
         start = max(1, self.res.warmup_index)
         n = len(self.bars)
+        if self.bcfg.entry_mode == "external":
+            ext = dict(self.bcfg.external_entries or {})
+            self._signals_emitted = len(ext)
+            return {i: s for i, s in ext.items() if start <= i < n - 1}
         if self.bcfg.entry_mode == "signal":
             sset = sig_mod.generate(self.bars, self.ind, self.settings, self.scfg,
                                     warmup_index=self.res.warmup_index,

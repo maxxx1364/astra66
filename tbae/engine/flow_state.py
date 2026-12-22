@@ -339,9 +339,10 @@ def effort_result_lines(bars: Sequence[FlowBar], blocks: Sequence[FlowBlock], tf
             for p in bar_line(bars, blocks, tf, cfg)]
 
 
-def states_for_bars(bars: Sequence[Any], cfg: FlowConfig | None = None) -> list[str]:
-    """For each chart bar, the state of the last block that had **closed** by
-    that bar's close — what a strategy deciding on that bar could know.
+def blocks_for_bars(bars: Sequence[Any], cfg: FlowConfig | None = None) -> list[FlowBlock | None]:
+    """For each chart bar, the last block that had **closed** by that bar's
+    close (``None`` when there is none yet) — what a strategy deciding on that
+    bar could know.
 
     ``bars`` are engine :class:`~engine.models.Bar` objects (or anything with
     ts/tf/open/high/low/close/volume/taker_buy_volume).  A bar that ends its
@@ -360,16 +361,22 @@ def states_for_bars(bars: Sequence[Any], cfg: FlowConfig | None = None) -> list[
     blocks = annotate(flow_blocks(fbars, tf, cfg.block), tf, cfg)
     span = tf * 60_000 * cfg.block
     by_ts = {blk.ts: blk for blk in blocks}
-    out: list[str] = []
+    out: list[FlowBlock | None] = []
     for b in fbars:
         key = (b.ts // span) * span
         blk = by_ts.get(key)
         if blk is not None and b.ts + tf * 60_000 == key + span and blk.n_bars == cfg.block:
-            out.append(blk.state)                   # this bar closes its block
+            out.append(blk)                          # this bar closes its block
         else:
             prev = by_ts.get(key - span)
-            out.append(prev.state if prev is not None and prev.n_bars == cfg.block else "unready")
+            out.append(prev if prev is not None and prev.n_bars == cfg.block else None)
     return out
+
+
+def states_for_bars(bars: Sequence[Any], cfg: FlowConfig | None = None) -> list[str]:
+    """For each chart bar, the state of the last **closed** block (see
+    :func:`blocks_for_bars`); ``"unready"`` before the first one."""
+    return [blk.state if blk is not None else "unready" for blk in blocks_for_bars(bars, cfg)]
 
 
 def state_shares(blocks: Sequence[FlowBlock]) -> dict[str, float]:
