@@ -38,10 +38,16 @@
 #include <Trade/Trade.mqh>
 
 enum ENUM_SIG_SOURCE { SRC_NATIVE = 0, SRC_REPLAY = 1 };
+enum ENUM_DATA_SRC   { DATA_BROKER = 0, DATA_BINANCE = 1 };  // broker's own MT5 bars | Binance custom symbols (TBAE_BinanceFeed)
 enum ENUM_SIG_MODE   { SIG_FLOWBREAK = 0, SIG_TBAE = 1 };   // flow breakout (docs/FLOW_ENTRY.md) | the original TBAE signal
 enum ENUM_TBAE_STOP  { STOP_SIGMA = 0, STOP_SIGMA_STRUCTURE_MAX = 1 };
 
 //---------------------------------------------------------------- inputs
+input group "=== Data source ==="
+input ENUM_DATA_SRC   InpDataSource   = DATA_BROKER;         // broker: trade the chart symbol on its own MT5 data (no Binance feed needed)
+input bool            InpUseRealVolume = true;               // broker: real volume when the broker has it, else tick volume
+input int             InpServerUTCOffset = -99;              // broker: server clock minus UTC in hours (-99 = auto live, 0 in the tester)
+
 input group "=== Data: Binance custom symbols (TBAE_BinanceFeed) ==="
 input string          InpDataSymbol   = "";                  // data symbol (empty = chart symbol, or chart+".bn")
 input string          InpDataSuffix   = ".bn";               // used when the chart is a broker symbol
@@ -1227,9 +1233,44 @@ void AddMinute(const MqlRates &r, double vol, double tb)
    if((long)r.time * 1000 + 60000 == key + tfms) FinishBar();   // last minute of the bar: close it now
   }
 
+// broker data has no aggressor side: estimate the buy share of each minute from where it closed in its range
+// (close at the high = all buying, at the low = all selling).  Tested on Binance data in docs/FLOW_ENTRY.md.
+double BrokerVolume(const MqlRates &r)
+  {
+   if(InpUseRealVolume && r.real_volume > 0) return (double)r.real_volume;
+   return (double)r.tick_volume;
+  }
+int ServerOffsetSec()
+  {
+   if(InpServerUTCOffset != -99) return InpServerUTCOffset * 3600;
+   if(MQLInfoInteger(MQL_TESTER)) return 0;
+   long d = (long)TimeTradeServer() - (long)TimeGMT();
+   return (int)(MathRound(d / 1800.0) * 1800);            // whole half-hours
+  }
+int FeedBroker(datetime from, datetime to)
+  {
+   int off = ServerOffsetSec();
+   MqlRates a[];
+   int na = CopyRates(g_data, PERIOD_M1, from, to, a);
+   if(na <= 0) return 0;
+   int used = 0;
+   for(int k = 0; k < na; k++)
+     {
+      if(a[k].time <= g_lastMinute) continue;
+      double v = BrokerVolume(a[k]);
+      double rng = a[k].high - a[k].low;
+      double loc = rng > 0 ? Clamp((a[k].close - a[k].low) / rng, 0, 1) : 0.5;
+      MqlRates u = a[k]; u.time = (datetime)((long)a[k].time - off);   // the model's day, hour and blocks run on UTC
+      AddMinute(u, v, v * loc);
+      g_lastMinute = a[k].time; used++;
+     }
+   return used;
+  }
+
 // feed every closed minute in (from, to] that exists on both data and flow symbols
 int Feed(datetime from, datetime to)
   {
+   if(InpDataSource == DATA_BROKER) return FeedBroker(from, to);
    MqlRates a[], f[];
    int na = CopyRates(g_data, PERIOD_M1, from, to, a);
    int nf = CopyRates(g_flow, PERIOD_M1, from, to, f);
@@ -1448,15 +1489,25 @@ void ParseVeto()
 int OnInit()
   {
    g_data = InpDataSymbol;
-   if(g_data == "")
+   if(InpDataSource == DATA_BROKER)
      {
-      bool custom = false;
-      g_data = (SymbolExist(_Symbol, custom) && custom) ? _Symbol : StripSuffix(_Symbol) + InpDataSuffix;
+      if(g_data == "") g_data = _Symbol;              // the chart's own broker symbol, e.g. BTCUSD
+      g_flow = "";
+      g_trade = InpTradeSymbol != "" ? InpTradeSymbol : g_data;
+      if(!SymbolSelect(g_data, true)) { PrintFormat("[TBAE] symbol %s not available", g_data); return INIT_FAILED; }
      }
-   g_flow = g_data + InpFlowSuffix;
-   g_trade = InpTradeSymbol != "" ? InpTradeSymbol : g_data;
-   if(!SymbolSelect(g_data, true) || !SymbolSelect(g_flow, true))
-     { PrintFormat("[TBAE] data symbols %s / %s missing – run TBAE_BinanceFeed first", g_data, g_flow); return INIT_FAILED; }
+   else
+     {
+      if(g_data == "")
+        {
+         bool custom = false;
+         g_data = (SymbolExist(_Symbol, custom) && custom) ? _Symbol : StripSuffix(_Symbol) + InpDataSuffix;
+        }
+      g_flow = g_data + InpFlowSuffix;
+      g_trade = InpTradeSymbol != "" ? InpTradeSymbol : g_data;
+      if(!SymbolSelect(g_data, true) || !SymbolSelect(g_flow, true))
+        { PrintFormat("[TBAE] data symbols %s / %s missing – run TBAE_BinanceFeed first", g_data, g_flow); return INIT_FAILED; }
+     }
    if(InpTF < 1 || InpTF > 1440 || 1440 % InpTF != 0) { Print("[TBAE] InpTF must divide 1440"); return INIT_PARAMETERS_INCORRECT; }
    SymbolSelect(g_trade, true);
    trade.SetExpertMagicNumber(InpMagic);
