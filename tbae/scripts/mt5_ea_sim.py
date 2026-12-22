@@ -49,6 +49,11 @@ FS_UNREADY, FS_MAX, FS_EXPLOSIVE, FS_PRESSURE, FS_BALANCED, FS_QUIET, FS_STRONG,
 @dataclass
 class Inputs:
     tf: int = 60
+    signal_mode: str = "flowbreak"   # EA InpSignalMode: "flowbreak" (docs/FLOW_ENTRY.md) or "tbae"
+    fb_lookback: int = 20
+    fb_trend: bool = True
+    fb_stop_sigma: float = 8.80
+    fb_max_stop_pct: float = 3.20
     min_edge_score: float = 0.45
     honest_fill: bool = True      # engine default since the fix: a limit fills at the first minute that
                                   # touches it and the position is walked from that minute
@@ -594,10 +599,12 @@ class EA:
                     self.K_have = True
                     self.K_last_built = j
             rv, rd, rm, mv = self.K_ref if self.K_have else (0.0, 0.0, 0.0, self.K_ref[3])
-            K.append({"ts": key, "o": b.o, "c": b.c, "v": 0.0, "d": 0.0, "n": 0, "st": FS_UNREADY,
-                      "rv": rv, "rd": rd, "rm": rm, "mv": mv})
+            K.append({"ts": key, "o": b.o, "c": b.c, "h": b.h, "l": b.l, "v": 0.0, "d": 0.0, "n": 0,
+                      "st": FS_UNREADY, "rv": rv, "rd": rd, "rm": rm, "mv": mv})
         k = K[-1]
         k["c"] = b.c
+        k["h"] = max(k["h"], b.h)
+        k["l"] = min(k["l"], b.l)
         k["v"] += b.vol
         k["d"] += 2.0 * b.tb - b.vol
         k["n"] += 1
@@ -639,6 +646,9 @@ class EA:
         I, b = self.I, self.B[i]
         b.sig_cand = b.sig_ok = False
         b.sig_side, b.sig_score, b.sig_fail = 0, 0.0, ""
+        if I.signal_mode == "flowbreak":
+            self.flow_break(i)
+            return
         if i < REF_MIN or not b.ready:
             return
         if b.cat in (CAT_STRONG, CAT_ENERGETIC):
@@ -726,13 +736,44 @@ class EA:
                 self.sig_day, self.sig_day_count = day, 0
             self.sig_day_count += 1
 
+    def flow_break(self, i: int) -> None:
+        """EA FlowBreak: decided on the bar that closes a complete flow block (study candidate FB / FB+T)."""
+        I, b, K = self.I, self.B[i], self.K
+        if i < REF_MIN or not K:
+            return
+        tfms = I.tf * 60000
+        span = tfms * I.flow_block
+        k = K[-1]
+        if k["ts"] != (b.ts // span) * span or b.ts + tfms != k["ts"] + span or k["n"] != I.flow_block:
+            return
+        if k["st"] == FS_UNREADY:
+            return
+        past = [x for x in K[:-1] if x["n"] == I.flow_block][-I.fb_lookback:]
+        if len(past) < I.fb_lookback:
+            return
+        hi, lo = max(x["h"] for x in past), min(x["l"] for x in past)
+        brk = 1 if k["c"] > hi else (-1 if k["c"] < lo else 0)
+        if not brk:
+            return
+        b.sig_cand, b.sig_strat, b.sig_side, b.sig_score = True, 0, brk, 0.5
+        fail = ""
+        if not ((brk > 0 and k["d"] > 0) or (brk < 0 and k["d"] < 0)):
+            fail += "flow_delta "
+        if k["st"] not in (FS_MAX, FS_STRONG):
+            fail += "flow_state "
+        if I.fb_trend and b.tsign != brk:
+            fail += "trendregime "
+        b.sig_fail = fail
+        b.sig_ok = fail == ""
+
     # ------------------------------------------------------------ model
     def plan_dist(self, si: int, side: int) -> float:
         I, d = self.I, self.B[si]
         if d.sig_dist > 0:
             return d.sig_dist
+        fb = I.signal_mode == "flowbreak"
         px, sg = d.c, self.sigma_of(d)
-        dist = I.stop_sigma * sg
+        dist = (I.fb_stop_sigma if fb else I.stop_sigma) * sg
         if I.stop_structure_max:
             if side > 0:
                 pivot = d.slo if d.slo > 0 else d.l
@@ -744,7 +785,7 @@ class EA:
             if raw <= 0:
                 st = 1.20 * sg
             dist = max(dist, st)
-        lo, hi = px * I.min_stop_pct / 100.0, px * I.max_stop_pct / 100.0
+        lo, hi = px * I.min_stop_pct / 100.0, px * (I.fb_max_stop_pct if fb else I.max_stop_pct) / 100.0
         if dist < lo:
             dist = lo
         elif dist > hi:
@@ -1382,12 +1423,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--legacy", action="store_true",
                     help="reproduce the engine before the fix: limit walked from the bar's open, "
                          "short peak measured from the high (engine --legacy-limit-fill + old Position)")
+    ap.add_argument("--signal", choices=("flowbreak", "tbae"), default="flowbreak")
     a = ap.parse_args(argv)
     os.makedirs(a.out, exist_ok=True)
     live = 0
     if a.live_from:
         live = int(datetime.fromisoformat(a.live_from).replace(tzinfo=timezone.utc).timestamp() * 1000)
-    inp = Inputs(short_peak_as_python=a.legacy, honest_fill=not a.legacy)
+    inp = Inputs(short_peak_as_python=a.legacy, honest_fill=not a.legacy, signal_mode=a.signal)
     report: dict[str, Any] = {}
     for sym in [s.strip() for s in a.symbols.split(",") if s.strip()]:
         path = os.path.join(a.data_dir, f"{sym}_1m.csv.gz")

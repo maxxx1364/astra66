@@ -38,6 +38,7 @@
 #include <Trade/Trade.mqh>
 
 enum ENUM_SIG_SOURCE { SRC_NATIVE = 0, SRC_REPLAY = 1 };
+enum ENUM_SIG_MODE   { SIG_FLOWBREAK = 0, SIG_TBAE = 1 };   // flow breakout (docs/FLOW_ENTRY.md) | the original TBAE signal
 enum ENUM_TBAE_STOP  { STOP_SIGMA = 0, STOP_SIGMA_STRUCTURE_MAX = 1 };
 
 //---------------------------------------------------------------- inputs
@@ -50,6 +51,13 @@ input datetime        InpHistoryFrom  = D'2023.12.03 02:37'; // first minute pro
 input int             InpTF           = 60;                  // system timeframe, minutes
 input ENUM_SIG_SOURCE InpSource       = SRC_NATIVE;          // signals: native or replayed from Python
 input string          InpReplayFile   = "";                  // Common\Files CSV (empty = TBAE_signals_<SYM>.csv)
+
+input group "=== Signal choice ==="
+input ENUM_SIG_MODE InpSignalMode = SIG_FLOWBREAK;     // flow breakout (tested edge) or the original TBAE signal
+input int    InpFBLookback     = 20;                   // flow breakout: blocks in the breakout range (10..40 all passed)
+input bool   InpFBTrend        = true;                 // flow breakout: only with the 30-day trend (needs InpTrendDays > 0)
+input double InpFBStopSigma    = 8.80;                 // flow breakout: stop in sigma (cheapest geometry, COST_REDUCTION.md)
+input double InpFBMaxStopPct   = 3.20;                 // flow breakout: stop ceiling, % of price (1.6 x 8.8 / 4.4)
 
 input group "=== Signal (SignalConfig) ==="
 input double InpMinEdgeScore   = 0.45;                 // min_edge_score
@@ -177,7 +185,7 @@ long   g_vwDay = -1; double g_pv = 0, g_vv = 0;
 // swings
 double g_lastHi = 0, g_lastLo = 0;
 // flow blocks
-long   K_ts[]; double K_o[], K_c[], K_v[], K_d[], K_rv[], K_rd[], K_rm[], K_mv[]; int K_n[], K_st[];
+long   K_ts[]; double K_o[], K_c[], K_h[], K_l[], K_v[], K_d[], K_rv[], K_rd[], K_rm[], K_mv[]; int K_n[], K_st[];
 int    NK = 0, K_lastBuilt = -1000000000; double K_refV = 0, K_refD = 0, K_refM = 0, K_meanV = 0; bool K_haveRef = false;
 // trend regime
 long   D_day[]; double D_cl[]; int ND = 0;
@@ -525,7 +533,9 @@ int FlowStep(int i)
       ArrayResize(K_ts, NK, 1024); ArrayResize(K_o, NK, 1024); ArrayResize(K_c, NK, 1024); ArrayResize(K_v, NK, 1024);
       ArrayResize(K_d, NK, 1024); ArrayResize(K_rv, NK, 1024); ArrayResize(K_rd, NK, 1024); ArrayResize(K_rm, NK, 1024);
       ArrayResize(K_mv, NK, 1024); ArrayResize(K_n, NK, 1024); ArrayResize(K_st, NK, 1024);
+      ArrayResize(K_h, NK, 1024); ArrayResize(K_l, NK, 1024);
       K_ts[j] = key; K_o[j] = B[i].o; K_c[j] = B[i].c; K_v[j] = 0; K_d[j] = 0; K_n[j] = 0; K_st[j] = FS_UNREADY;
+      K_h[j] = B[i].h; K_l[j] = B[i].l;
       int per_day = (int)MathMax(1, MathRound(1440.0 / (InpTF * InpFlowBlock)));
       int window = (int)MathMax(60, MathRound(30.0 * per_day));
       if(j - K_lastBuilt >= per_day || !K_haveRef)
@@ -548,6 +558,7 @@ int FlowStep(int i)
      }
    int j = NK - 1;
    K_c[j] = B[i].c; K_v[j] += B[i].vol; K_d[j] += 2.0 * B[i].tb - B[i].vol; K_n[j]++;
+   K_h[j] = MathMax(K_h[j], B[i].h); K_l[j] = MathMin(K_l[j], B[i].l);
    K_st[j] = FlowClassify(j);
    if(B[i].ts + tfms == key + span && K_n[j] == InpFlowBlock) return K_st[j];
    if(j >= 1 && K_ts[j - 1] == key - span && K_n[j - 1] == InpFlowBlock) return K_st[j - 1];
@@ -585,6 +596,7 @@ void Generate(int i)
    HBar b = B[i];
    b.sig_cand = false; b.sig_ok = false; b.sig_side = 0; b.sig_score = 0; b.sig_fail = ""; b.sig_level = 0; b.sig_dist = 0;
    if(InpSource == SRC_REPLAY) { ReplayAt(b); B[i] = b; return; }
+   if(InpSignalMode == SIG_FLOWBREAK) { FlowBreak(i, b); B[i] = b; return; }
    if(i < REF_MIN || !b.ready) { B[i] = b; return; }
    int strat = -1;
    if(b.cat == CAT_STRONG || b.cat == CAT_ENERGETIC) strat = 0;
@@ -674,6 +686,36 @@ void Generate(int i)
    B[i] = b;
   }
 
+//---------------------------------------------------------------- flow breakout (scripts/flow_entry_study.py, candidate FB / FB+T)
+// Decided only on the bar that closes a flow block, from that block and the complete blocks before it:
+// the block closes beyond the high (low) of the previous InpFBLookback complete blocks, its state is
+// max or strong, and its delta points the same way.  Enter with the break (pullback limit, as any signal).
+void FlowBreak(int i, HBar &b)
+  {
+   if(i < REF_MIN || NK == 0) return;
+   long tfms = (long)InpTF * 60000, span = tfms * InpFlowBlock;
+   int j = NK - 1;
+   if(K_ts[j] != (B[i].ts / span) * span || B[i].ts + tfms != K_ts[j] + span || K_n[j] != InpFlowBlock) return;
+   int st = K_st[j];
+   if(st == FS_UNREADY) return;
+   double hi = -DBL_MAX, lo = DBL_MAX; int got = 0;
+   for(int k = j - 1; k >= 0 && got < InpFBLookback; k--)
+     {
+      if(K_n[k] != InpFlowBlock) continue;             // the engine only keeps complete blocks
+      hi = MathMax(hi, K_h[k]); lo = MathMin(lo, K_l[k]); got++;
+     }
+   if(got < InpFBLookback) return;
+   int brk = K_c[j] > hi ? 1 : (K_c[j] < lo ? -1 : 0);
+   if(brk == 0) return;
+   b.sig_cand = true; b.sig_strat = 0; b.sig_side = brk; b.sig_score = 0.5;
+   string fail = "";
+   if(!((brk > 0 && K_d[j] > 0) || (brk < 0 && K_d[j] < 0))) fail += "flow_delta ";
+   if(st != FS_MAX && st != FS_STRONG) fail += "flow_state ";
+   if(InpFBTrend && b.tsign != brk) fail += "trendregime ";
+   b.sig_fail = fail;
+   b.sig_ok = (fail == "");
+  }
+
 //---------------------------------------------------------------- replay
 void LoadReplay()
   {
@@ -713,7 +755,8 @@ double PlanDist(int si, int side)
   {
    HBar d = B[si];
    if(d.sig_dist > 0) return d.sig_dist;
-   double px = d.c, sg = SigmaOf(d), dist = InpStopSigma * sg;
+   bool fb = InpSignalMode == SIG_FLOWBREAK && InpSource == SRC_NATIVE;
+   double px = d.c, sg = SigmaOf(d), dist = (fb ? InpFBStopSigma : InpStopSigma) * sg;
    if(InpStopMode == STOP_SIGMA_STRUCTURE_MAX)
      {
       double pivot, raw;
@@ -722,7 +765,7 @@ double PlanDist(int si, int side)
       double st = Clamp(raw, 1.20 * sg, 3.20 * sg); if(raw <= 0) st = 1.20 * sg;
       dist = MathMax(dist, st);
      }
-   double lo = px * InpMinStopPct / 100.0, hi = px * InpMaxStopPct / 100.0;
+   double lo = px * InpMinStopPct / 100.0, hi = px * (fb ? InpFBMaxStopPct : InpMaxStopPct) / 100.0;
    if(dist < lo) dist = lo; else if(dist > hi) dist = hi;
    if(dist <= EPS) dist = MathMax(lo, EPS);
    if(px - side * dist <= 0) dist = px * 0.5;

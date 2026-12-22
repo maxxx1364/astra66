@@ -10,11 +10,12 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
 
-import flow_entry_study as fe                                      # noqa: E402
-from engine import backtest as BT                                  # noqa: E402
-from engine import pipeline                                        # noqa: E402
-from engine.flow_state import blocks_for_bars, states_for_bars     # noqa: E402
-from engine.trend_regime import trend_sign_for_bars                # noqa: E402
+import flow_entry_study as fe
+
+from engine import backtest as BT
+from engine import pipeline
+from engine.flow_state import blocks_for_bars, states_for_bars
+from engine.trend_regime import trend_sign_for_bars
 
 pytestmark = pytest.mark.slow
 

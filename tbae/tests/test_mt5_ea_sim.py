@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 import export_mt5_signals as ex
 import mt5_ea_sim as sim
 
-KW = {"min_edge_score": 0.0, "flow_veto": "", "trend_days": 0}
+KW = {"min_edge_score": 0.0, "flow_veto": "", "trend_days": 0, "signal_mode": "tbae"}
 
 
 def _run(minutes, **kw):
@@ -50,3 +50,24 @@ def test_honest_fill_leaves_the_signals_alone(minutes30):
     """The fill rule is an exit-side choice: the signal stream must not move."""
     a, b = _run(minutes30), _run(minutes30, honest_fill=True)
     assert [r[0] for r in a.diag if r[16]] == [r[0] for r in b.diag if r[16]]
+
+
+def test_ea_flow_breakout_matches_the_study():
+    """The EA's FlowBreak signal fires on exactly the bars the research study's FB candidate does."""
+    import flow_entry_study as fe
+
+    from engine.feeds import SyntheticConfig, SyntheticFeed
+    from engine.flow_state import blocks_for_bars
+    from engine.resample import resample
+
+    minutes = SyntheticFeed(SyntheticConfig(days=75, seed=7)).load()
+    bars = resample(minutes, 60)
+    want = fe.candidate_entries(bars, blocks_for_bars(bars), [0] * len(bars), 20)["FB"]
+    want_ts = sorted(int(bars[i].ts // 1000) for i in want if i >= sim.REF_MIN)
+    ea = sim.EA(sim.Inputs(signal_mode="flowbreak", fb_trend=False, trend_days=0, flow_veto=""), "TEST")
+    for m in minutes:
+        ea.add_minute(int(m.ts), float(m.open), float(m.high), float(m.low), float(m.close),
+                      float(m.volume or 0.0), float(getattr(m, "taker_buy_volume", 0.0) or 0.0))
+    got = [int(r[0]) for r in ea.diag if r[16] == 1]
+    assert want_ts, "the window must produce flow-breakout signals"
+    assert got == want_ts
