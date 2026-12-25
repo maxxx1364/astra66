@@ -66,7 +66,7 @@ input double InpFBStopSigma    = 8.80;                 // flow breakout: stop in
 input double InpFBMaxStopPct   = 3.20;                 // flow breakout: stop ceiling, % of price (1.6 x 8.8 / 4.4)
 
 input group "=== Open-road filter (docs/LEVELS_STUDY.md section 3) ==="
-input bool   InpRoadFilter     = true;                 // skip a signal when a swing high (long) / low (short) of a chosen timeframe is in its way
+input bool   InpRoadFilter     = false;                // skip a signal when a swing high (long) / low (short) of a chosen timeframe is in its way
 input bool   InpRoad1H         = true;                 // check the 1-hour swings
 input bool   InpRoad4H         = true;                 // check the 4-hour swings
 input bool   InpRoadD1         = false;                // check the daily swings

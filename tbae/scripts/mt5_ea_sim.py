@@ -74,7 +74,7 @@ class Inputs:
     fb_trend: bool = True
     fb_stop_sigma: float = 8.80
     fb_max_stop_pct: float = 3.20
-    road_filter: bool = True         # EA InpRoadFilter: skip a signal when a swing of a chosen timeframe stands in its way
+    road_filter: bool = False        # EA InpRoadFilter: skip a signal when a swing of a chosen timeframe stands in its way
     road_tfs: str = "1h,4h"          # EA InpRoad1H..InpRoad1M (docs/LEVELS_STUDY.md section 3)
     road_k: int = 2                  # candles each side that confirm a swing
     road_memory: int = 60            # recent swings of each kind kept as live levels
@@ -1496,7 +1496,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="reproduce the engine before the fix: limit walked from the bar's open, "
                          "short peak measured from the high (engine --legacy-limit-fill + old Position)")
     ap.add_argument("--signal", choices=("flowbreak", "tbae"), default="flowbreak")
-    ap.add_argument("--road", default="1h,4h", help="open-road timeframes (empty = filter off)")
+    ap.add_argument("--road", default="", help="open-road timeframes, e.g. 1h,4h (empty = filter off)")
     a = ap.parse_args(argv)
     os.makedirs(a.out, exist_ok=True)
     live = 0
