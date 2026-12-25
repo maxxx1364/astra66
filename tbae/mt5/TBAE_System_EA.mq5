@@ -65,6 +65,16 @@ input bool   InpFBTrend        = true;                 // flow breakout: only wi
 input double InpFBStopSigma    = 8.80;                 // flow breakout: stop in sigma (cheapest geometry, COST_REDUCTION.md)
 input double InpFBMaxStopPct   = 3.20;                 // flow breakout: stop ceiling, % of price (1.6 x 8.8 / 4.4)
 
+input group "=== Open-road filter (docs/LEVELS_STUDY.md section 3) ==="
+input bool   InpRoadFilter     = true;                 // skip a signal when a swing high (long) / low (short) of a chosen timeframe is in its way
+input bool   InpRoad1H         = true;                 // check the 1-hour swings
+input bool   InpRoad4H         = true;                 // check the 4-hour swings
+input bool   InpRoadD1         = false;                // check the daily swings
+input bool   InpRoadW1         = false;                // check the weekly swings
+input bool   InpRoadMN         = false;                // check the monthly swings
+input int    InpRoadK          = 2;                    // candles each side that confirm a swing
+input int    InpRoadMemory     = 60;                   // recent swings of each kind kept as levels
+
 input group "=== Signal (SignalConfig) ==="
 input double InpMinEdgeScore   = 0.45;                 // min_edge_score
 input int    InpCooldownBars   = 2;                    // cooldown_bars
@@ -192,6 +202,13 @@ long   g_vwDay = -1; double g_pv = 0, g_vv = 0;
 double g_lastHi = 0, g_lastLo = 0;
 // flow blocks
 long   K_ts[]; double K_o[], K_c[], K_h[], K_l[], K_v[], K_d[], K_rv[], K_rd[], K_rm[], K_mv[]; int K_n[], K_st[];
+// open road: per timeframe (0=1h 1=4h 2=day 3=week 4=month) the candles built from system bars and the confirmed swings
+// (ring buffers: candles keep the last RCAP, swings the last RSCAP of each kind)
+#define RT    5
+#define RCAP  32
+#define RSCAP 512
+long   RC_s[RT][RCAP], RC_e[RT][RCAP]; double RC_h[RT][RCAP], RC_l[RT][RCAP]; bool RC_done[RT][RCAP]; int RC_n[RT];
+double RS_hi[RT][RSCAP], RS_lo[RT][RSCAP]; int RS_nh[RT], RS_nl[RT];
 int    NK = 0, K_lastBuilt = -1000000000; double K_refV = 0, K_refD = 0, K_refM = 0, K_meanV = 0; bool K_haveRef = false;
 // trend regime
 long   D_day[]; double D_cl[]; int ND = 0;
@@ -490,6 +507,7 @@ void Annotate(int i)
    // ---------- order-flow state and trend regime ----------
    B[i].flow = FlowStep(i);
    B[i].tsign = (InpTrendDays > 0) ? TrendStep(i) : 0;
+   RoadStep(i);
   }
 
 //---------------------------------------------------------------- timing map
@@ -569,6 +587,73 @@ int FlowStep(int i)
    if(B[i].ts + tfms == key + span && K_n[j] == InpFlowBlock) return K_st[j];
    if(j >= 1 && K_ts[j - 1] == key - span && K_n[j - 1] == InpFlowBlock) return K_st[j - 1];
    return FS_UNREADY;
+  }
+
+//---------------------------------------------------------------- open road (engine/mtf_levels.py)
+void RoadKey(long ts, int t, long &s0, long &e0)
+  {
+   long hour = 3600000, day = 86400000;
+   if(t == 0) { s0 = ts / hour * hour; e0 = s0 + hour; return; }
+   if(t == 1) { long n = 4 * hour; s0 = ts / n * n; e0 = s0 + n; return; }
+   if(t == 2) { s0 = ts / day * day; e0 = s0 + day; return; }
+   if(t == 3) { s0 = (ts + 3 * day) / (7 * day) * 7 * day - 3 * day; e0 = s0 + 7 * day; return; }   // weeks start Monday
+   MqlDateTime d; TimeToStruct((datetime)(ts / 1000), d);
+   MqlDateTime a; ZeroMemory(a); a.year = d.year; a.mon = d.mon; a.day = 1;
+   MqlDateTime b; ZeroMemory(b); b.year = d.year + (d.mon == 12 ? 1 : 0); b.mon = d.mon % 12 + 1; b.day = 1;
+   s0 = (long)StructToTime(a) * 1000; e0 = (long)StructToTime(b) * 1000;
+  }
+void RoadClose(int t)
+  {
+   int k = InpRoadK, last = RC_n[t] - 1;
+   RC_done[t][last % RCAP] = true;
+   int j = last - k;
+   if(j < k || 2 * k + 1 > RCAP) return;
+   int x = j % RCAP;
+   bool isH = true, isL = true;
+   for(int q = j - k; q < j; q++) { int y = q % RCAP; if(!(RC_h[t][x] > RC_h[t][y])) isH = false; if(!(RC_l[t][x] < RC_l[t][y])) isL = false; }
+   for(int q = j + 1; q <= j + k; q++) { int y = q % RCAP; if(!(RC_h[t][x] >= RC_h[t][y])) isH = false; if(!(RC_l[t][x] <= RC_l[t][y])) isL = false; }
+   if(isH) { RS_hi[t][RS_nh[t] % RSCAP] = RC_h[t][x]; RS_nh[t]++; }
+   if(isL) { RS_lo[t][RS_nl[t] % RSCAP] = RC_l[t][x]; RS_nl[t]++; }
+  }
+void RoadStep(int i)
+  {
+   long bar_ms = (long)InpTF * 60000;
+   for(int t = 0; t < RT; t++)
+     {
+      long s0, e0; RoadKey(B[i].ts, t, s0, e0);
+      int n = RC_n[t];
+      if(n > 0 && RC_s[t][(n - 1) % RCAP] != s0 && !RC_done[t][(n - 1) % RCAP]) RoadClose(t);   // a gap skipped its last bar
+      if(n == 0 || RC_s[t][(n - 1) % RCAP] != s0)
+        {
+         int c = n % RCAP;
+         RC_s[t][c] = s0; RC_e[t][c] = e0; RC_h[t][c] = B[i].h; RC_l[t][c] = B[i].l; RC_done[t][c] = false;
+         RC_n[t]++;
+        }
+      else
+        {
+         int c = (n - 1) % RCAP;
+         RC_h[t][c] = MathMax(RC_h[t][c], B[i].h); RC_l[t][c] = MathMin(RC_l[t][c], B[i].l);
+        }
+      if(B[i].ts + bar_ms == e0) RoadClose(t);
+     }
+  }
+bool RoadOn(int t)
+  {
+   return (t == 0 && InpRoad1H) || (t == 1 && InpRoad4H) || (t == 2 && InpRoadD1) || (t == 3 && InpRoadW1) || (t == 4 && InpRoadMN);
+  }
+// true when no confirmed swing of an enabled timeframe stands in the way of a trade on this side from this price
+bool RoadOpen(int side, double price)
+  {
+   int m = MathMin(InpRoadMemory, RSCAP);
+   for(int t = 0; t < RT; t++)
+     {
+      if(!RoadOn(t)) continue;
+      if(side > 0)
+        { int n = RS_nh[t]; for(int q = MathMax(0, n - m); q < n; q++) if(RS_hi[t][q % RSCAP] > price) return false; }
+      else
+        { int n = RS_nl[t]; for(int q = MathMax(0, n - m); q < n; q++) if(RS_lo[t][q % RSCAP] < price) return false; }
+     }
+   return true;
   }
 
 //---------------------------------------------------------------- 30-day trend sign (engine/trend_regime.py)
@@ -681,6 +766,7 @@ void Generate(int i)
    int today = (day == g_sigDay) ? g_sigDayCount : 0;
    if((i - g_lastSig) <= InpCooldownBars && g_lastSig > -100000000) fail += "cooldown ";
    else if(today >= InpMaxSignalsDay) fail += "daily_cap ";
+   if(InpRoadFilter && !RoadOpen(side, b.c)) fail += "road ";
    b.sig_fail = fail;
    b.sig_ok = (fail == "");
    if(b.sig_ok)
@@ -718,6 +804,7 @@ void FlowBreak(int i, HBar &b)
    if(!((brk > 0 && K_d[j] > 0) || (brk < 0 && K_d[j] < 0))) fail += "flow_delta ";
    if(st != FS_MAX && st != FS_STRONG) fail += "flow_state ";
    if(InpFBTrend && b.tsign != brk) fail += "trendregime ";
+   if(InpRoadFilter && !RoadOpen(brk, b.c)) fail += "road ";
    b.sig_fail = fail;
    b.sig_ok = (fail == "");
   }
@@ -1515,6 +1602,8 @@ int OnInit()
    ParseVeto();
    ArrayInitialize(T_n, 0); ArrayInitialize(T_sys, 0); ArrayInitialize(T_ch, 0); ArrayInitialize(T_eff, 0); ArrayInitialize(T_band, 0);
    ArrayInitialize(VZ_n, 0); ArrayInitialize(VZ_s, 0); ArrayInitialize(VZ_q, 0);
+   ArrayInitialize(RC_n, 0); ArrayInitialize(RS_nh, 0); ArrayInitialize(RS_nl, 0);
+   if(InpRoadK < 1 || 2 * InpRoadK + 1 > RCAP) { PrintFormat("[TBAE] InpRoadK must be 1..%d", (RCAP - 1) / 2); return INIT_PARAMETERS_INCORRECT; }
    ResetQ();
    string sym = StripSuffix(g_data);
    if(InpExportDiag)

@@ -21,7 +21,8 @@ import csv
 import json
 import math
 import sys
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 SPLIT_MS = 1748736000000          # 2025-06-01
 TFS = ("1h", "4h", "1d", "1w", "1M")

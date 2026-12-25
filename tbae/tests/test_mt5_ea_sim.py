@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 import export_mt5_signals as ex
 import mt5_ea_sim as sim
 
-KW = {"min_edge_score": 0.0, "flow_veto": "", "trend_days": 0, "signal_mode": "tbae"}
+KW = {"min_edge_score": 0.0, "flow_veto": "", "trend_days": 0, "signal_mode": "tbae", "road_filter": False}
 
 
 def _run(minutes, **kw):
@@ -64,10 +64,45 @@ def test_ea_flow_breakout_matches_the_study():
     bars = resample(minutes, 60)
     want = fe.candidate_entries(bars, blocks_for_bars(bars), [0] * len(bars), 20)["FB"]
     want_ts = sorted(int(bars[i].ts // 1000) for i in want if i >= sim.REF_MIN)
-    ea = sim.EA(sim.Inputs(signal_mode="flowbreak", fb_trend=False, trend_days=0, flow_veto=""), "TEST")
+    ea = sim.EA(sim.Inputs(signal_mode="flowbreak", fb_trend=False, trend_days=0, flow_veto="", road_filter=False), "TEST")
     for m in minutes:
         ea.add_minute(int(m.ts), float(m.open), float(m.high), float(m.low), float(m.close),
                       float(m.volume or 0.0), float(getattr(m, "taker_buy_volume", 0.0) or 0.0))
     got = [int(r[0]) for r in ea.diag if r[16] == 1]
     assert want_ts, "the window must produce flow-breakout signals"
     assert got == want_ts
+
+
+def test_ea_open_road_matches_the_levels_module():
+    """The EA's incremental swing tracking sees, at every bar close, exactly the levels engine.mtf_levels gives."""
+    from engine.feeds import SyntheticConfig, SyntheticFeed
+    from engine.mtf_levels import levels_for_bars
+    from engine.resample import resample
+
+    seen: dict[int, dict[str, tuple]] = {}
+
+    class Probe(sim.EA):
+        def road_step(self, i):
+            super().road_step(i)
+            c = self.B[i].c
+            seen[int(self.B[i].ts)] = {
+                tf: (min((h for h in self.R[tf]["hi"][-60:] if h > c), default=None),
+                     max((x for x in self.R[tf]["lo"][-60:] if x < c), default=None))
+                for tf in sim.ROAD_TFS}
+
+    minutes = SyntheticFeed(SyntheticConfig(days=75, seed=7)).load()
+    bars = resample(minutes, 60)
+    ea = Probe(sim.Inputs(**{**KW, "signal_mode": "flowbreak"}), "TEST")
+    for m in minutes:
+        ea.add_minute(int(m.ts), float(m.open), float(m.high), float(m.low), float(m.close),
+                      float(m.volume or 0.0), float(getattr(m, "taker_buy_volume", 0.0) or 0.0))
+    ref = {tf: levels_for_bars(bars, tf) for tf in sim.ROAD_TFS}
+    n = 0
+    for i, b in enumerate(bars):
+        got = seen.get(int(b.ts))
+        if got is None:
+            continue
+        for tf in sim.ROAD_TFS:
+            assert got[tf] == (ref[tf][i].above, ref[tf][i].below), (tf, i)
+        n += 1
+    assert n > 1000
