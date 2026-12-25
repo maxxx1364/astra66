@@ -38,9 +38,16 @@
 #include <Trade/Trade.mqh>
 
 enum ENUM_SIG_SOURCE { SRC_NATIVE = 0, SRC_REPLAY = 1 };
+enum ENUM_DATA_SRC   { DATA_BROKER = 0, DATA_BINANCE = 1 };  // broker's own MT5 bars | Binance custom symbols (TBAE_BinanceFeed)
+enum ENUM_SIG_MODE   { SIG_FLOWBREAK = 0, SIG_TBAE = 1 };   // flow breakout (docs/FLOW_ENTRY.md) | the original TBAE signal
 enum ENUM_TBAE_STOP  { STOP_SIGMA = 0, STOP_SIGMA_STRUCTURE_MAX = 1 };
 
 //---------------------------------------------------------------- inputs
+input group "=== Data source ==="
+input ENUM_DATA_SRC   InpDataSource   = DATA_BROKER;         // broker: trade the chart symbol on its own MT5 data (no Binance feed needed)
+input bool            InpUseRealVolume = true;               // broker: real volume when the broker has it, else tick volume
+input int             InpServerUTCOffset = -99;              // broker: server clock minus UTC in hours (-99 = auto live, 0 in the tester)
+
 input group "=== Data: Binance custom symbols (TBAE_BinanceFeed) ==="
 input string          InpDataSymbol   = "";                  // data symbol (empty = chart symbol, or chart+".bn")
 input string          InpDataSuffix   = ".bn";               // used when the chart is a broker symbol
@@ -50,6 +57,23 @@ input datetime        InpHistoryFrom  = D'2023.12.03 02:37'; // first minute pro
 input int             InpTF           = 60;                  // system timeframe, minutes
 input ENUM_SIG_SOURCE InpSource       = SRC_NATIVE;          // signals: native or replayed from Python
 input string          InpReplayFile   = "";                  // Common\Files CSV (empty = TBAE_signals_<SYM>.csv)
+
+input group "=== Signal choice ==="
+input ENUM_SIG_MODE InpSignalMode = SIG_FLOWBREAK;     // flow breakout (tested edge) or the original TBAE signal
+input int    InpFBLookback     = 20;                   // flow breakout: blocks in the breakout range (10..40 all passed)
+input bool   InpFBTrend        = true;                 // flow breakout: only with the 30-day trend (needs InpTrendDays > 0)
+input double InpFBStopSigma    = 8.80;                 // flow breakout: stop in sigma (cheapest geometry, COST_REDUCTION.md)
+input double InpFBMaxStopPct   = 3.20;                 // flow breakout: stop ceiling, % of price (1.6 x 8.8 / 4.4)
+
+input group "=== Open-road filter (docs/LEVELS_STUDY.md section 3) ==="
+input bool   InpRoadFilter     = false;                // skip a signal when a swing high (long) / low (short) of a chosen timeframe is in its way
+input bool   InpRoad1H         = true;                 // check the 1-hour swings
+input bool   InpRoad4H         = true;                 // check the 4-hour swings
+input bool   InpRoadD1         = false;                // check the daily swings
+input bool   InpRoadW1         = false;                // check the weekly swings
+input bool   InpRoadMN         = false;                // check the monthly swings
+input int    InpRoadK          = 2;                    // candles each side that confirm a swing
+input int    InpRoadMemory     = 60;                   // recent swings of each kind kept as levels
 
 input group "=== Signal (SignalConfig) ==="
 input double InpMinEdgeScore   = 0.45;                 // min_edge_score
@@ -177,7 +201,14 @@ long   g_vwDay = -1; double g_pv = 0, g_vv = 0;
 // swings
 double g_lastHi = 0, g_lastLo = 0;
 // flow blocks
-long   K_ts[]; double K_o[], K_c[], K_v[], K_d[], K_rv[], K_rd[], K_rm[], K_mv[]; int K_n[], K_st[];
+long   K_ts[]; double K_o[], K_c[], K_h[], K_l[], K_v[], K_d[], K_rv[], K_rd[], K_rm[], K_mv[]; int K_n[], K_st[];
+// open road: per timeframe (0=1h 1=4h 2=day 3=week 4=month) the candles built from system bars and the confirmed swings
+// (ring buffers: candles keep the last RCAP, swings the last RSCAP of each kind)
+#define RT    5
+#define RCAP  32
+#define RSCAP 512
+long   RC_s[RT][RCAP], RC_e[RT][RCAP]; double RC_h[RT][RCAP], RC_l[RT][RCAP]; bool RC_done[RT][RCAP]; int RC_n[RT];
+double RS_hi[RT][RSCAP], RS_lo[RT][RSCAP]; int RS_nh[RT], RS_nl[RT];
 int    NK = 0, K_lastBuilt = -1000000000; double K_refV = 0, K_refD = 0, K_refM = 0, K_meanV = 0; bool K_haveRef = false;
 // trend regime
 long   D_day[]; double D_cl[]; int ND = 0;
@@ -476,6 +507,7 @@ void Annotate(int i)
    // ---------- order-flow state and trend regime ----------
    B[i].flow = FlowStep(i);
    B[i].tsign = (InpTrendDays > 0) ? TrendStep(i) : 0;
+   RoadStep(i);
   }
 
 //---------------------------------------------------------------- timing map
@@ -525,7 +557,9 @@ int FlowStep(int i)
       ArrayResize(K_ts, NK, 1024); ArrayResize(K_o, NK, 1024); ArrayResize(K_c, NK, 1024); ArrayResize(K_v, NK, 1024);
       ArrayResize(K_d, NK, 1024); ArrayResize(K_rv, NK, 1024); ArrayResize(K_rd, NK, 1024); ArrayResize(K_rm, NK, 1024);
       ArrayResize(K_mv, NK, 1024); ArrayResize(K_n, NK, 1024); ArrayResize(K_st, NK, 1024);
+      ArrayResize(K_h, NK, 1024); ArrayResize(K_l, NK, 1024);
       K_ts[j] = key; K_o[j] = B[i].o; K_c[j] = B[i].c; K_v[j] = 0; K_d[j] = 0; K_n[j] = 0; K_st[j] = FS_UNREADY;
+      K_h[j] = B[i].h; K_l[j] = B[i].l;
       int per_day = (int)MathMax(1, MathRound(1440.0 / (InpTF * InpFlowBlock)));
       int window = (int)MathMax(60, MathRound(30.0 * per_day));
       if(j - K_lastBuilt >= per_day || !K_haveRef)
@@ -548,10 +582,78 @@ int FlowStep(int i)
      }
    int j = NK - 1;
    K_c[j] = B[i].c; K_v[j] += B[i].vol; K_d[j] += 2.0 * B[i].tb - B[i].vol; K_n[j]++;
+   K_h[j] = MathMax(K_h[j], B[i].h); K_l[j] = MathMin(K_l[j], B[i].l);
    K_st[j] = FlowClassify(j);
    if(B[i].ts + tfms == key + span && K_n[j] == InpFlowBlock) return K_st[j];
    if(j >= 1 && K_ts[j - 1] == key - span && K_n[j - 1] == InpFlowBlock) return K_st[j - 1];
    return FS_UNREADY;
+  }
+
+//---------------------------------------------------------------- open road (engine/mtf_levels.py)
+void RoadKey(long ts, int t, long &s0, long &e0)
+  {
+   long hour = 3600000, day = 86400000;
+   if(t == 0) { s0 = ts / hour * hour; e0 = s0 + hour; return; }
+   if(t == 1) { long n = 4 * hour; s0 = ts / n * n; e0 = s0 + n; return; }
+   if(t == 2) { s0 = ts / day * day; e0 = s0 + day; return; }
+   if(t == 3) { s0 = (ts + 3 * day) / (7 * day) * 7 * day - 3 * day; e0 = s0 + 7 * day; return; }   // weeks start Monday
+   MqlDateTime d; TimeToStruct((datetime)(ts / 1000), d);
+   MqlDateTime a; ZeroMemory(a); a.year = d.year; a.mon = d.mon; a.day = 1;
+   MqlDateTime b; ZeroMemory(b); b.year = d.year + (d.mon == 12 ? 1 : 0); b.mon = d.mon % 12 + 1; b.day = 1;
+   s0 = (long)StructToTime(a) * 1000; e0 = (long)StructToTime(b) * 1000;
+  }
+void RoadClose(int t)
+  {
+   int k = InpRoadK, last = RC_n[t] - 1;
+   RC_done[t][last % RCAP] = true;
+   int j = last - k;
+   if(j < k || 2 * k + 1 > RCAP) return;
+   int x = j % RCAP;
+   bool isH = true, isL = true;
+   for(int q = j - k; q < j; q++) { int y = q % RCAP; if(!(RC_h[t][x] > RC_h[t][y])) isH = false; if(!(RC_l[t][x] < RC_l[t][y])) isL = false; }
+   for(int q = j + 1; q <= j + k; q++) { int y = q % RCAP; if(!(RC_h[t][x] >= RC_h[t][y])) isH = false; if(!(RC_l[t][x] <= RC_l[t][y])) isL = false; }
+   if(isH) { RS_hi[t][RS_nh[t] % RSCAP] = RC_h[t][x]; RS_nh[t]++; }
+   if(isL) { RS_lo[t][RS_nl[t] % RSCAP] = RC_l[t][x]; RS_nl[t]++; }
+  }
+void RoadStep(int i)
+  {
+   long bar_ms = (long)InpTF * 60000;
+   for(int t = 0; t < RT; t++)
+     {
+      long s0, e0; RoadKey(B[i].ts, t, s0, e0);
+      int n = RC_n[t];
+      if(n > 0 && RC_s[t][(n - 1) % RCAP] != s0 && !RC_done[t][(n - 1) % RCAP]) RoadClose(t);   // a gap skipped its last bar
+      if(n == 0 || RC_s[t][(n - 1) % RCAP] != s0)
+        {
+         int c = n % RCAP;
+         RC_s[t][c] = s0; RC_e[t][c] = e0; RC_h[t][c] = B[i].h; RC_l[t][c] = B[i].l; RC_done[t][c] = false;
+         RC_n[t]++;
+        }
+      else
+        {
+         int c = (n - 1) % RCAP;
+         RC_h[t][c] = MathMax(RC_h[t][c], B[i].h); RC_l[t][c] = MathMin(RC_l[t][c], B[i].l);
+        }
+      if(B[i].ts + bar_ms == e0) RoadClose(t);
+     }
+  }
+bool RoadOn(int t)
+  {
+   return (t == 0 && InpRoad1H) || (t == 1 && InpRoad4H) || (t == 2 && InpRoadD1) || (t == 3 && InpRoadW1) || (t == 4 && InpRoadMN);
+  }
+// true when no confirmed swing of an enabled timeframe stands in the way of a trade on this side from this price
+bool RoadOpen(int side, double price)
+  {
+   int m = MathMin(InpRoadMemory, RSCAP);
+   for(int t = 0; t < RT; t++)
+     {
+      if(!RoadOn(t)) continue;
+      if(side > 0)
+        { int n = RS_nh[t]; for(int q = MathMax(0, n - m); q < n; q++) if(RS_hi[t][q % RSCAP] > price) return false; }
+      else
+        { int n = RS_nl[t]; for(int q = MathMax(0, n - m); q < n; q++) if(RS_lo[t][q % RSCAP] < price) return false; }
+     }
+   return true;
   }
 
 //---------------------------------------------------------------- 30-day trend sign (engine/trend_regime.py)
@@ -585,6 +687,7 @@ void Generate(int i)
    HBar b = B[i];
    b.sig_cand = false; b.sig_ok = false; b.sig_side = 0; b.sig_score = 0; b.sig_fail = ""; b.sig_level = 0; b.sig_dist = 0;
    if(InpSource == SRC_REPLAY) { ReplayAt(b); B[i] = b; return; }
+   if(InpSignalMode == SIG_FLOWBREAK) { FlowBreak(i, b); B[i] = b; return; }
    if(i < REF_MIN || !b.ready) { B[i] = b; return; }
    int strat = -1;
    if(b.cat == CAT_STRONG || b.cat == CAT_ENERGETIC) strat = 0;
@@ -663,6 +766,7 @@ void Generate(int i)
    int today = (day == g_sigDay) ? g_sigDayCount : 0;
    if((i - g_lastSig) <= InpCooldownBars && g_lastSig > -100000000) fail += "cooldown ";
    else if(today >= InpMaxSignalsDay) fail += "daily_cap ";
+   if(InpRoadFilter && !RoadOpen(side, b.c)) fail += "road ";
    b.sig_fail = fail;
    b.sig_ok = (fail == "");
    if(b.sig_ok)
@@ -672,6 +776,37 @@ void Generate(int i)
       g_sigDayCount++;
      }
    B[i] = b;
+  }
+
+//---------------------------------------------------------------- flow breakout (scripts/flow_entry_study.py, candidate FB / FB+T)
+// Decided only on the bar that closes a flow block, from that block and the complete blocks before it:
+// the block closes beyond the high (low) of the previous InpFBLookback complete blocks, its state is
+// max or strong, and its delta points the same way.  Enter with the break (pullback limit, as any signal).
+void FlowBreak(int i, HBar &b)
+  {
+   if(i < REF_MIN || NK == 0) return;
+   long tfms = (long)InpTF * 60000, span = tfms * InpFlowBlock;
+   int j = NK - 1;
+   if(K_ts[j] != (B[i].ts / span) * span || B[i].ts + tfms != K_ts[j] + span || K_n[j] != InpFlowBlock) return;
+   int st = K_st[j];
+   if(st == FS_UNREADY) return;
+   double hi = -DBL_MAX, lo = DBL_MAX; int got = 0;
+   for(int k = j - 1; k >= 0 && got < InpFBLookback; k--)
+     {
+      if(K_n[k] != InpFlowBlock) continue;             // the engine only keeps complete blocks
+      hi = MathMax(hi, K_h[k]); lo = MathMin(lo, K_l[k]); got++;
+     }
+   if(got < InpFBLookback) return;
+   int brk = K_c[j] > hi ? 1 : (K_c[j] < lo ? -1 : 0);
+   if(brk == 0) return;
+   b.sig_cand = true; b.sig_strat = 0; b.sig_side = brk; b.sig_score = 0.5;
+   string fail = "";
+   if(!((brk > 0 && K_d[j] > 0) || (brk < 0 && K_d[j] < 0))) fail += "flow_delta ";
+   if(st != FS_MAX && st != FS_STRONG) fail += "flow_state ";
+   if(InpFBTrend && b.tsign != brk) fail += "trendregime ";
+   if(InpRoadFilter && !RoadOpen(brk, b.c)) fail += "road ";
+   b.sig_fail = fail;
+   b.sig_ok = (fail == "");
   }
 
 //---------------------------------------------------------------- replay
@@ -713,7 +848,8 @@ double PlanDist(int si, int side)
   {
    HBar d = B[si];
    if(d.sig_dist > 0) return d.sig_dist;
-   double px = d.c, sg = SigmaOf(d), dist = InpStopSigma * sg;
+   bool fb = InpSignalMode == SIG_FLOWBREAK && InpSource == SRC_NATIVE;
+   double px = d.c, sg = SigmaOf(d), dist = (fb ? InpFBStopSigma : InpStopSigma) * sg;
    if(InpStopMode == STOP_SIGMA_STRUCTURE_MAX)
      {
       double pivot, raw;
@@ -722,7 +858,7 @@ double PlanDist(int si, int side)
       double st = Clamp(raw, 1.20 * sg, 3.20 * sg); if(raw <= 0) st = 1.20 * sg;
       dist = MathMax(dist, st);
      }
-   double lo = px * InpMinStopPct / 100.0, hi = px * InpMaxStopPct / 100.0;
+   double lo = px * InpMinStopPct / 100.0, hi = px * (fb ? InpFBMaxStopPct : InpMaxStopPct) / 100.0;
    if(dist < lo) dist = lo; else if(dist > hi) dist = hi;
    if(dist <= EPS) dist = MathMax(lo, EPS);
    if(px - side * dist <= 0) dist = px * 0.5;
@@ -1184,9 +1320,44 @@ void AddMinute(const MqlRates &r, double vol, double tb)
    if((long)r.time * 1000 + 60000 == key + tfms) FinishBar();   // last minute of the bar: close it now
   }
 
+// broker data has no aggressor side: estimate the buy share of each minute from where it closed in its range
+// (close at the high = all buying, at the low = all selling).  Tested on Binance data in docs/FLOW_ENTRY.md.
+double BrokerVolume(const MqlRates &r)
+  {
+   if(InpUseRealVolume && r.real_volume > 0) return (double)r.real_volume;
+   return (double)r.tick_volume;
+  }
+int ServerOffsetSec()
+  {
+   if(InpServerUTCOffset != -99) return InpServerUTCOffset * 3600;
+   if(MQLInfoInteger(MQL_TESTER)) return 0;
+   long d = (long)TimeTradeServer() - (long)TimeGMT();
+   return (int)(MathRound(d / 1800.0) * 1800);            // whole half-hours
+  }
+int FeedBroker(datetime from, datetime to)
+  {
+   int off = ServerOffsetSec();
+   MqlRates a[];
+   int na = CopyRates(g_data, PERIOD_M1, from, to, a);
+   if(na <= 0) return 0;
+   int used = 0;
+   for(int k = 0; k < na; k++)
+     {
+      if(a[k].time <= g_lastMinute) continue;
+      double v = BrokerVolume(a[k]);
+      double rng = a[k].high - a[k].low;
+      double loc = rng > 0 ? Clamp((a[k].close - a[k].low) / rng, 0, 1) : 0.5;
+      MqlRates u = a[k]; u.time = (datetime)((long)a[k].time - off);   // the model's day, hour and blocks run on UTC
+      AddMinute(u, v, v * loc);
+      g_lastMinute = a[k].time; used++;
+     }
+   return used;
+  }
+
 // feed every closed minute in (from, to] that exists on both data and flow symbols
 int Feed(datetime from, datetime to)
   {
+   if(InpDataSource == DATA_BROKER) return FeedBroker(from, to);
    MqlRates a[], f[];
    int na = CopyRates(g_data, PERIOD_M1, from, to, a);
    int nf = CopyRates(g_flow, PERIOD_M1, from, to, f);
@@ -1405,15 +1576,25 @@ void ParseVeto()
 int OnInit()
   {
    g_data = InpDataSymbol;
-   if(g_data == "")
+   if(InpDataSource == DATA_BROKER)
      {
-      bool custom = false;
-      g_data = (SymbolExist(_Symbol, custom) && custom) ? _Symbol : StripSuffix(_Symbol) + InpDataSuffix;
+      if(g_data == "") g_data = _Symbol;              // the chart's own broker symbol, e.g. BTCUSD
+      g_flow = "";
+      g_trade = InpTradeSymbol != "" ? InpTradeSymbol : g_data;
+      if(!SymbolSelect(g_data, true)) { PrintFormat("[TBAE] symbol %s not available", g_data); return INIT_FAILED; }
      }
-   g_flow = g_data + InpFlowSuffix;
-   g_trade = InpTradeSymbol != "" ? InpTradeSymbol : g_data;
-   if(!SymbolSelect(g_data, true) || !SymbolSelect(g_flow, true))
-     { PrintFormat("[TBAE] data symbols %s / %s missing – run TBAE_BinanceFeed first", g_data, g_flow); return INIT_FAILED; }
+   else
+     {
+      if(g_data == "")
+        {
+         bool custom = false;
+         g_data = (SymbolExist(_Symbol, custom) && custom) ? _Symbol : StripSuffix(_Symbol) + InpDataSuffix;
+        }
+      g_flow = g_data + InpFlowSuffix;
+      g_trade = InpTradeSymbol != "" ? InpTradeSymbol : g_data;
+      if(!SymbolSelect(g_data, true) || !SymbolSelect(g_flow, true))
+        { PrintFormat("[TBAE] data symbols %s / %s missing – run TBAE_BinanceFeed first", g_data, g_flow); return INIT_FAILED; }
+     }
    if(InpTF < 1 || InpTF > 1440 || 1440 % InpTF != 0) { Print("[TBAE] InpTF must divide 1440"); return INIT_PARAMETERS_INCORRECT; }
    SymbolSelect(g_trade, true);
    trade.SetExpertMagicNumber(InpMagic);
@@ -1421,6 +1602,8 @@ int OnInit()
    ParseVeto();
    ArrayInitialize(T_n, 0); ArrayInitialize(T_sys, 0); ArrayInitialize(T_ch, 0); ArrayInitialize(T_eff, 0); ArrayInitialize(T_band, 0);
    ArrayInitialize(VZ_n, 0); ArrayInitialize(VZ_s, 0); ArrayInitialize(VZ_q, 0);
+   ArrayInitialize(RC_n, 0); ArrayInitialize(RS_nh, 0); ArrayInitialize(RS_nl, 0);
+   if(InpRoadK < 1 || 2 * InpRoadK + 1 > RCAP) { PrintFormat("[TBAE] InpRoadK must be 1..%d", (RCAP - 1) / 2); return INIT_PARAMETERS_INCORRECT; }
    ResetQ();
    string sym = StripSuffix(g_data);
    if(InpExportDiag)

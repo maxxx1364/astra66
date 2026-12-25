@@ -43,12 +43,41 @@ DAY_MS = 86_400_000
 CAT_NAMES = ("weak", "pressure", "energetic", "strong", "medium")
 CAT_WEAK, CAT_PRESSURE, CAT_ENERGETIC, CAT_STRONG, CAT_MEDIUM = range(5)
 FS_NAMES = ("max", "explosive", "pressure", "balanced", "quiet", "strong", "trend", "absorption")
+ROAD_TFS = ("1h", "4h", "1d", "1w", "1M")
+
+
+def road_key(ts: int, tf: str) -> tuple[int, int]:
+    """Start and end (ms, UTC) of the timeframe candle holding ts; weeks start Monday."""
+    hour, day = 3_600_000, 86_400_000
+    if tf in ("1h", "4h"):
+        n = hour * (1 if tf == "1h" else 4)
+        return ts // n * n, ts // n * n + n
+    if tf == "1d":
+        return ts // day * day, ts // day * day + day
+    if tf == "1w":
+        s0 = (ts + 3 * day) // (7 * day) * 7 * day - 3 * day
+        return s0, s0 + 7 * day
+    d = datetime.fromtimestamp(ts / 1000, tz=timezone.utc)
+    a = datetime(d.year, d.month, 1, tzinfo=timezone.utc)
+    b = datetime(d.year + (d.month == 12), d.month % 12 + 1, 1, tzinfo=timezone.utc)
+    return int(a.timestamp() * 1000), int(b.timestamp() * 1000)
+
+
 FS_UNREADY, FS_MAX, FS_EXPLOSIVE, FS_PRESSURE, FS_BALANCED, FS_QUIET, FS_STRONG, FS_TREND, FS_ABSORPTION = range(-1, 8)
 
 
 @dataclass
 class Inputs:
     tf: int = 60
+    signal_mode: str = "flowbreak"   # EA InpSignalMode: "flowbreak" (docs/FLOW_ENTRY.md) or "tbae"
+    fb_lookback: int = 20
+    fb_trend: bool = True
+    fb_stop_sigma: float = 8.80
+    fb_max_stop_pct: float = 3.20
+    road_filter: bool = False        # EA InpRoadFilter: skip a signal when a swing of a chosen timeframe stands in its way
+    road_tfs: str = "1h,4h"          # EA InpRoad1H..InpRoad1M (docs/LEVELS_STUDY.md section 3)
+    road_k: int = 2                  # candles each side that confirm a swing
+    road_memory: int = 60            # recent swings of each kind kept as live levels
     min_edge_score: float = 0.45
     honest_fill: bool = True      # engine default since the fix: a limit fills at the first minute that
                                   # touches it and the position is walked from that minute
@@ -314,6 +343,7 @@ class EA:
         self.K_last_built = -10**9
         self.K_ref = (0.0, 0.0, 0.0, 0.0)
         self.K_have = False
+        self.R = {tf: {"c": [], "hi": [], "lo": []} for tf in ROAD_TFS}
         self.D_day: list[int] = []
         self.D_cl: list[float] = []
         self.last_sig = -10**9
@@ -534,6 +564,7 @@ class EA:
             b.rank = (below + 0.5 * eq) / m
         b.flow = self.flow_step(i)
         b.tsign = self.trend_step(i) if self.I.trend_days > 0 else 0
+        self.road_step(i)
 
     def rescore_timing(self) -> None:
         cells = [(d, h) for d in range(7) for h in range(24) if self.T_n[d][h] > 0]
@@ -594,10 +625,12 @@ class EA:
                     self.K_have = True
                     self.K_last_built = j
             rv, rd, rm, mv = self.K_ref if self.K_have else (0.0, 0.0, 0.0, self.K_ref[3])
-            K.append({"ts": key, "o": b.o, "c": b.c, "v": 0.0, "d": 0.0, "n": 0, "st": FS_UNREADY,
-                      "rv": rv, "rd": rd, "rm": rm, "mv": mv})
+            K.append({"ts": key, "o": b.o, "c": b.c, "h": b.h, "l": b.l, "v": 0.0, "d": 0.0, "n": 0,
+                      "st": FS_UNREADY, "rv": rv, "rd": rd, "rm": rm, "mv": mv})
         k = K[-1]
         k["c"] = b.c
+        k["h"] = max(k["h"], b.h)
+        k["l"] = min(k["l"], b.l)
         k["v"] += b.vol
         k["d"] += 2.0 * b.tb - b.vol
         k["n"] += 1
@@ -639,6 +672,9 @@ class EA:
         I, b = self.I, self.B[i]
         b.sig_cand = b.sig_ok = False
         b.sig_side, b.sig_score, b.sig_fail = 0, 0.0, ""
+        if I.signal_mode == "flowbreak":
+            self.flow_break(i)
+            return
         if i < REF_MIN or not b.ready:
             return
         if b.cat in (CAT_STRONG, CAT_ENERGETIC):
@@ -718,6 +754,8 @@ class EA:
             fail += "cooldown "
         elif today >= I.max_signals_day:
             fail += "daily_cap "
+        if I.road_filter and not self.road_open(side, b.c):
+            fail += "road "
         b.sig_fail = fail
         b.sig_ok = fail == ""
         if b.sig_ok:
@@ -726,13 +764,88 @@ class EA:
                 self.sig_day, self.sig_day_count = day, 0
             self.sig_day_count += 1
 
+    def flow_break(self, i: int) -> None:
+        """EA FlowBreak: decided on the bar that closes a complete flow block (study candidate FB / FB+T)."""
+        I, b, K = self.I, self.B[i], self.K
+        if i < REF_MIN or not K:
+            return
+        tfms = I.tf * 60000
+        span = tfms * I.flow_block
+        k = K[-1]
+        if k["ts"] != (b.ts // span) * span or b.ts + tfms != k["ts"] + span or k["n"] != I.flow_block:
+            return
+        if k["st"] == FS_UNREADY:
+            return
+        past = [x for x in K[:-1] if x["n"] == I.flow_block][-I.fb_lookback:]
+        if len(past) < I.fb_lookback:
+            return
+        hi, lo = max(x["h"] for x in past), min(x["l"] for x in past)
+        brk = 1 if k["c"] > hi else (-1 if k["c"] < lo else 0)
+        if not brk:
+            return
+        b.sig_cand, b.sig_strat, b.sig_side, b.sig_score = True, 0, brk, 0.5
+        fail = ""
+        if not ((brk > 0 and k["d"] > 0) or (brk < 0 and k["d"] < 0)):
+            fail += "flow_delta "
+        if k["st"] not in (FS_MAX, FS_STRONG):
+            fail += "flow_state "
+        if I.fb_trend and b.tsign != brk:
+            fail += "trendregime "
+        if I.road_filter and not self.road_open(brk, b.c):
+            fail += "road "
+        b.sig_fail = fail
+        b.sig_ok = fail == ""
+
+    # ------------------------------------------------------------ open road (engine/mtf_levels.py)
+    def road_step(self, i: int) -> None:
+        b = self.B[i]
+        bar_ms = self.I.tf * 60000
+        for tf in ROAD_TFS:
+            st = self.R[tf]
+            c = st["c"]
+            s0, e0 = road_key(b.ts, tf)
+            if c and c[-1]["start"] != s0 and not c[-1]["closed"]:
+                self.road_close(tf)                  # a gap skipped this candle's last bar
+            if not c or c[-1]["start"] != s0:
+                c.append({"start": s0, "end": e0, "h": b.h, "l": b.l, "closed": False})
+            else:
+                c[-1]["h"] = max(c[-1]["h"], b.h)
+                c[-1]["l"] = min(c[-1]["l"], b.l)
+            if b.ts + bar_ms == e0:
+                self.road_close(tf)
+
+    def road_close(self, tf: str) -> None:
+        st, k = self.R[tf], self.I.road_k
+        c = st["c"]
+        c[-1]["closed"] = True
+        j = len(c) - 1 - k
+        if j < k:
+            return
+        x = c[j]
+        before, after = c[j - k:j], c[j + 1:j + 1 + k]
+        if all(x["h"] > y["h"] for y in before) and all(x["h"] >= y["h"] for y in after):
+            st["hi"].append(x["h"])
+        if all(x["l"] < y["l"] for y in before) and all(x["l"] <= y["l"] for y in after):
+            st["lo"].append(x["l"])
+
+    def road_open(self, side: int, price: float) -> bool:
+        m = self.I.road_memory
+        for tf in (t.strip() for t in self.I.road_tfs.split(",") if t.strip()):
+            st = self.R[tf]
+            if side > 0 and any(h > price for h in st["hi"][-m:]):
+                return False
+            if side < 0 and any(lo < price for lo in st["lo"][-m:]):
+                return False
+        return True
+
     # ------------------------------------------------------------ model
     def plan_dist(self, si: int, side: int) -> float:
         I, d = self.I, self.B[si]
         if d.sig_dist > 0:
             return d.sig_dist
+        fb = I.signal_mode == "flowbreak"
         px, sg = d.c, self.sigma_of(d)
-        dist = I.stop_sigma * sg
+        dist = (I.fb_stop_sigma if fb else I.stop_sigma) * sg
         if I.stop_structure_max:
             if side > 0:
                 pivot = d.slo if d.slo > 0 else d.l
@@ -744,7 +857,7 @@ class EA:
             if raw <= 0:
                 st = 1.20 * sg
             dist = max(dist, st)
-        lo, hi = px * I.min_stop_pct / 100.0, px * I.max_stop_pct / 100.0
+        lo, hi = px * I.min_stop_pct / 100.0, px * (I.fb_max_stop_pct if fb else I.max_stop_pct) / 100.0
         if dist < lo:
             dist = lo
         elif dist > hi:
@@ -1382,12 +1495,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--legacy", action="store_true",
                     help="reproduce the engine before the fix: limit walked from the bar's open, "
                          "short peak measured from the high (engine --legacy-limit-fill + old Position)")
+    ap.add_argument("--signal", choices=("flowbreak", "tbae"), default="flowbreak")
+    ap.add_argument("--road", default="", help="open-road timeframes, e.g. 1h,4h (empty = filter off)")
     a = ap.parse_args(argv)
     os.makedirs(a.out, exist_ok=True)
     live = 0
     if a.live_from:
         live = int(datetime.fromisoformat(a.live_from).replace(tzinfo=timezone.utc).timestamp() * 1000)
-    inp = Inputs(short_peak_as_python=a.legacy, honest_fill=not a.legacy)
+    inp = Inputs(short_peak_as_python=a.legacy, honest_fill=not a.legacy, signal_mode=a.signal,
+                 road_filter=bool(a.road.strip()), road_tfs=a.road)
     report: dict[str, Any] = {}
     for sym in [s.strip() for s in a.symbols.split(",") if s.strip()]:
         path = os.path.join(a.data_dir, f"{sym}_1m.csv.gz")
