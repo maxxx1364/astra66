@@ -153,8 +153,8 @@ def _features(bars, lv, idx_for_ts, t) -> dict[str, Any]:
     return f
 
 
-def _run_symbol(job: tuple[str, str, float]) -> dict[str, Any]:
-    sym, path, stop_sigma = job
+def _run_symbol(job: tuple[str, str, float, int, int, bool]) -> dict[str, Any]:
+    sym, path, stop_sigma, swing_k, memory, do_react = job
     import flow_entry_study as fe
 
     from app import cli
@@ -170,7 +170,7 @@ def _run_symbol(job: tuple[str, str, float]) -> dict[str, Any]:
     rcfg = cli._risk_config(args, res)
     bars = res.bars
     atr = atr_series(bars)
-    lv = {tf: levels_for_bars(bars, tf) for tf in TIMEFRAMES}
+    lv = {tf: levels_for_bars(bars, tf, swing_k, memory) for tf in TIMEFRAMES}
     bar_ms = int(bars[0].tf) * 60_000
     closes = [int(b.ts) + bar_ms for b in bars]
 
@@ -203,7 +203,7 @@ def _run_symbol(job: tuple[str, str, float]) -> dict[str, Any]:
         collect(name, BT.run_backtest(res, risk_cfg=rcfg, exit_cfg=xcfg, cohort_curves=curves,
                                       bt_cfg=BT.BacktestConfig(entry_mode="external", external_entries=ent)))
     react = []
-    for k, tf in enumerate(TIMEFRAMES):
+    for k, tf in enumerate(TIMEFRAMES if do_react else ()):
         react += [{"symbol": sym, **r} for r in reactions(bars, tf, atr, 7 + k)]
     print(f"[{sym}] trades {len(trades)}  touches {len(react)}", flush=True)
     return {"trades": trades, "react": react}
@@ -259,6 +259,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--symbols", default="BTCUSDT,ETHUSDT,SOLUSDT,XRPUSDT")
     ap.add_argument("--data-dir", default="data/binance")
     ap.add_argument("--stop", type=float, default=8.8)
+    ap.add_argument("--swing-k", type=int, default=2, help="candles each side that confirm a swing")
+    ap.add_argument("--memory", type=int, default=60, help="recent swings of each kind kept as live levels")
+    ap.add_argument("--no-react", action="store_true", help="skip the reaction study (signals only)")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--out", default="../reports/levels")
     a = ap.parse_args(argv)
@@ -267,7 +270,7 @@ def main(argv: list[str] | None = None) -> int:
     for s in [x.strip() for x in a.symbols.split(",") if x.strip()]:
         hits = sorted(glob.glob(os.path.join(a.data_dir, f"{s}_1m_*.csv.gz")))
         if hits:
-            jobs.append((s, hits[-1], a.stop))
+            jobs.append((s, hits[-1], a.stop, a.swing_k, a.memory, not a.no_react))
     trades: list[dict[str, Any]] = []
     react: list[dict[str, Any]] = []
     with ProcessPoolExecutor(max_workers=a.workers) as ex:
